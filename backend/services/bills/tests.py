@@ -22,7 +22,7 @@ class GraphQLSessionQueryTests(TestCase):
 
         query = """
         query GetSession($inviteCode: String!) {
-          getSession(inviteCode: $inviteCode) {
+          session(inviteCode: $inviteCode) {
             id
             name
             inviteCode
@@ -52,7 +52,7 @@ class GraphQLSessionQueryTests(TestCase):
         )
 
         payload = response.json()
-        result = payload["data"]["getSession"]
+        result = payload["data"]["session"]
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(result["leader"]["username"], "leader")

@@ -32,10 +32,10 @@ class SessionType(DjangoObjectType):
             "id",
             "name",
             "invite_code",
-            "leader",
             "status",
             "tax_rate",
             "tip_percent",
+            "leader",
             "created_at",
         )
 
