@@ -7,8 +7,8 @@ from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.models import BillItem, Session, SessionMember, User
-from core.serializers import (
+from services.bills.models import BillItem, Session, SessionMember, User
+from services.bills.rest.serializers import (
     BillItemCreateSerializer,
     BillItemSerializer,
     BillItemUpdateSerializer,
@@ -66,18 +66,6 @@ class SessionCreateView(APIView):
         return Response(SessionSerializer(session).data, status=status.HTTP_201_CREATED)
 
 
-class SessionByInviteView(APIView):
-    def get(self, request, invite_code):
-        session = get_object_or_404(Session.objects.select_related("leader"), invite_code=invite_code)
-        return Response(SessionSerializer(session).data, status=status.HTTP_200_OK)
-
-
-class SessionDetailView(APIView):
-    def get(self, request, session_id):
-        session = get_object_or_404(Session.objects.select_related("leader"), id=session_id)
-        return Response(SessionSerializer(session).data, status=status.HTTP_200_OK)
-
-
 class SessionJoinView(APIView):
     def post(self, request, session_id):
         session = get_object_or_404(Session, id=session_id)
@@ -111,12 +99,7 @@ class SessionJoinView(APIView):
         return Response(SessionMemberSerializer(member).data, status=status.HTTP_201_CREATED)
 
 
-class SessionItemsView(APIView):
-    def get(self, request, session_id):
-        get_object_or_404(Session, id=session_id)
-        items = BillItem.objects.filter(session_id=session_id).order_by("created_at")
-        return Response(BillItemSerializer(items, many=True).data, status=status.HTTP_200_OK)
-
+class SessionItemsCreateView(APIView):
     def post(self, request, session_id):
         session = get_object_or_404(Session, id=session_id)
         serializer = BillItemCreateSerializer(data=request.data)

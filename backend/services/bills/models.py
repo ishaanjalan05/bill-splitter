@@ -16,17 +16,15 @@ class User(models.Model):
 
 class Session(models.Model):
     class Status(models.TextChoices):
-        WAITING = "WAITING", "Waiting"
-        PROCESSING = "PROCESSING", "Processing"
-        OPEN = "OPEN", "Open"
-        LOCKED = "LOCKED", "Locked"
-        SETTLED = "SETTLED", "Settled"
+        ACTIVE = "ACTIVE", "Active"
+        ARCHIVED = "ARCHIVED", "Archived"
+        DELETED = "DELETED", "Deleted"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=255)
     invite_code = models.CharField(max_length=32, unique=True)
     leader = models.ForeignKey(User, on_delete=models.CASCADE, related_name="led_sessions")
-    status = models.CharField(max_length=20, choices=Status.choices, default=Status.WAITING)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.ACTIVE)
     tax_rate = models.DecimalField(max_digits=6, decimal_places=2, default=Decimal("0.00"))
     tip_percent = models.DecimalField(max_digits=6, decimal_places=2, default=Decimal("0.00"))
     created_at = models.DateTimeField(auto_now_add=True)
