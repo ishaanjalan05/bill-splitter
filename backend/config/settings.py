@@ -1,8 +1,11 @@
 import os
+import dj_database_url
+from dotenv import load_dotenv
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(os.path.join(BASE_DIR, '.env'))
 
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "dev-only-secret-key")
 DEBUG = os.getenv("DJANGO_DEBUG", "true").lower() == "true"
@@ -18,8 +21,9 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "rest_framework",
+    "graphene_django",
     "corsheaders",
-    "core",
+    "services.bills",
 ]
 
 MIDDLEWARE = [
@@ -93,7 +97,7 @@ def _database_from_pg_env() -> dict:
 
 
 DATABASES = {
-    "default": _database_from_url() or _database_from_pg_env(),
+    'default': dj_database_url.config(default=os.environ.get('DATABASE_URL'))
 }
 
 LANGUAGE_CODE = "en-us"
@@ -110,3 +114,7 @@ CORS_ALLOWED_ORIGINS = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
 ]
+
+GRAPHENE = {
+    "SCHEMA": "services.bills.graphql.schema.schema",
+}

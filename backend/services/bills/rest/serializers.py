@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from core.models import BillItem, Session, SessionMember, User
+from services.bills.models import BillItem, Session, SessionMember, User
 
 
 class BasicUserSerializer(serializers.ModelSerializer):

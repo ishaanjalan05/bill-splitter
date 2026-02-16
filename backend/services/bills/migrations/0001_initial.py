@@ -1,6 +1,7 @@
 import uuid
 from decimal import Decimal
 
+import django.db.models.deletion
 from django.db import migrations, models
 
 
@@ -28,7 +29,13 @@ class Migration(migrations.Migration):
                 (
                     "status",
                     models.CharField(
-                        choices=[("WAITING", "Waiting"), ("ACTIVE", "Active"), ("CLOSED", "Closed")],
+                        choices=[
+                            ("WAITING", "Waiting"),
+                            ("PROCESSING", "Processing"),
+                            ("OPEN", "Open"),
+                            ("LOCKED", "Locked"),
+                            ("SETTLED", "Settled"),
+                        ],
                         default="WAITING",
                         max_length=20,
                     ),
@@ -38,7 +45,11 @@ class Migration(migrations.Migration):
                 ("created_at", models.DateTimeField(auto_now_add=True)),
                 (
                     "leader",
-                    models.ForeignKey(on_delete=models.deletion.CASCADE, related_name="led_sessions", to="core.user"),
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="led_sessions",
+                        to="bills.user",
+                    ),
                 ),
             ],
         ),
@@ -53,7 +64,11 @@ class Migration(migrations.Migration):
                 ("created_at", models.DateTimeField(auto_now_add=True)),
                 (
                     "session",
-                    models.ForeignKey(on_delete=models.deletion.CASCADE, related_name="bill_items", to="core.session"),
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="items",
+                        to="bills.session",
+                    ),
                 ),
             ],
         ),
@@ -73,14 +88,18 @@ class Migration(migrations.Migration):
                 ("last_seen", models.DateTimeField(auto_now=True)),
                 (
                     "session",
-                    models.ForeignKey(on_delete=models.deletion.CASCADE, related_name="members", to="core.session"),
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="members",
+                        to="bills.session",
+                    ),
                 ),
                 (
                     "user",
                     models.ForeignKey(
-                        on_delete=models.deletion.CASCADE,
+                        on_delete=django.db.models.deletion.CASCADE,
                         related_name="session_memberships",
-                        to="core.user",
+                        to="bills.user",
                     ),
                 ),
             ],
