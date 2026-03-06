@@ -96,22 +96,19 @@ class BillItemUpdateSerializer(serializers.ModelSerializer):
 
 
 class ItemClaimSerializer(serializers.ModelSerializer):
-    """Read-only serializer — used to return claim state to the client."""
-
     member_display = serializers.CharField(source="member.user.display_name", read_only=True)
+    member_username = serializers.CharField(source="member.user.username", read_only=True)
 
     class Meta:
         model = ItemClaim
-        fields = ["id", "item", "member", "member_display", "status", "created_at", "updated_at"]
+        fields = ["id", "item", "member", "member_display", "member_username", "status", "created_at", "updated_at"]
 
 
 class ClaimItemRequestSerializer(serializers.Serializer):
-    """Validates the incoming POST body for claiming an item."""
-
     username = serializers.CharField(max_length=150)
     version = serializers.IntegerField(min_value=1)
 
-    
+
 class BillItemSerializer(serializers.ModelSerializer):
     locked_by_display = serializers.CharField(source="locked_by.user.display_name", read_only=True, default=None)
     claims = ItemClaimSerializer(many=True, read_only=True)
@@ -123,5 +120,3 @@ class BillItemSerializer(serializers.ModelSerializer):
             "locked_by", "locked_by_display", "locked_at",
             "version", "created_at", "claims",
         ]
-
-

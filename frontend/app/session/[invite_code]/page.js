@@ -31,6 +31,12 @@ const GET_SESSION_QUERY = `
         price
         quantity
         version
+        claims {
+          id
+          status
+          memberUsername
+          memberDisplayName
+        }
       }
     }
   }
@@ -150,7 +156,18 @@ export default function SessionPage() {
             return {
               ...prev,
               items: prev.items.map((item) =>
-                item.id === msg.item.id ? { ...item, ...msg.item } : item
+                item.id === msg.item.id
+                  ? {
+                    ...item,
+                    ...msg.item,
+                    claims: (msg.item.claims || []).map((c) => ({
+                      id: c.id,
+                      status: c.status,
+                      memberUsername: c.member_display,
+                      memberDisplayName: c.member_display,
+                    })),
+                  }
+                  : item
               ),
             };
           });
@@ -198,6 +215,7 @@ export default function SessionPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, version: item.version }),
       });
+      await fetchSession();
     } catch (claimError) {
       setError(claimError.message);
       await fetchSession();
@@ -397,9 +415,12 @@ export default function SessionPage() {
               {(session?.items || []).map((item) => {
                 const isEditing = editingItemId === item.id;
                 const isClaiming = claimingItemId === item.id;
-                const claimedBy = item.locked_by_display || item.lockedByDisplay || null;
-                const isMine = claimedBy === username;
-                const isTaken = claimedBy && !isMine;
+                const claims = item.claims || [];
+                const claimCount = claims.length;
+                const isMine = claims.some((c) => c.memberUsername === username);
+                const isFull = claimCount >= item.quantity;
+                const canClaim = !isMine && !isFull;
+                const isTaken = isFull && !isMine;
 
                 return (
                   <tr key={item.id}>
@@ -438,16 +459,26 @@ export default function SessionPage() {
                           onChange={(event) => setEditQuantity(event.target.value)}
                         />
                       ) : (
-                        item.quantity
+                        `${claimCount}/${item.quantity}`
                       )}
                     </td>
                     <td className="border px-2 py-1">
-                      {isMine ? (
-                        <span className="text-green-600 font-medium">You</span>
-                      ) : claimedBy ? (
-                        <span className="text-gray-500">{claimedBy}</span>
-                      ) : (
+                      {claims.length === 0 ? (
                         <span className="text-gray-300">—</span>
+                      ) : (
+                        <div className="flex flex-wrap gap-1">
+                          {claims.map((c) => (
+                            <span
+                              key={c.id}
+                              className={`text-xs px-1 rounded ${c.memberUsername === username
+                                  ? 'bg-green-100 text-green-700 font-medium'
+                                  : 'bg-gray-100 text-gray-600'
+                                }`}
+                            >
+                              {c.memberUsername === username ? 'You' : c.memberDisplayName}
+                            </span>
+                          ))}
+                        </div>
                       )}
                     </td>
                     <td className="border px-2 py-1">
@@ -474,7 +505,7 @@ export default function SessionPage() {
                           Edit
                         </button>
                       )}
-                      {!claimedBy && (
+                      {canClaim && (
                         <button
                           type="button"
                           className="rounded border px-2 py-1 bg-blue-50 hover:bg-blue-100 disabled:opacity-50"

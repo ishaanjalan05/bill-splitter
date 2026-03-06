@@ -4,7 +4,7 @@ import json
 
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, transaction, models
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status
@@ -137,13 +137,27 @@ class SessionItemsCreateView(APIView):
 
 class BillItemDetailView(APIView):
     def patch(self, request, item_id):
-        item = get_object_or_404(BillItem, id=item_id)
-        serializer = BillItemUpdateSerializer(item, data=request.data, partial=True)
-        serializer.is_valid(raise_exception=True)
-        serializer.save()
-        # atom update to prevent race conditions
-        BillItem.objects.filter(id=item.id).update(version=models.F("version") + 1)
-        item.refresh_from_db()
+        with transaction.atomic():
+            item = get_object_or_404(BillItem, id=item_id)
+            serializer = BillItemUpdateSerializer(item, data=request.data, partial=True)
+            serializer.is_valid(raise_exception=True)
+            new_quantity = serializer.validated_data.get("quantity")
+            if new_quantity is not None:
+                current_claims = ItemClaim.objects.filter(item=item).count()
+                if new_quantity < current_claims:
+                    return Response(
+                        {
+                            "detail": f"Cannot reduce quantity to {new_quantity}: "
+                                      f"{current_claims} member(s) have already claimed this item."
+                        },
+                        status=status.HTTP_409_CONFLICT,
+                    )
+
+            serializer.save()
+            BillItem.objects.filter(id=item.id).update(version=models.F("version") + 1)  # 【修改】原子更新版本号
+            item.refresh_from_db()                                          # 【新增】
+
+        _broadcast_item(item.session.invite_code, item)                     # 【新增】广播变更
         return Response(BillItemSerializer(item).data, status=status.HTTP_200_OK)
 
     def delete(self, request, item_id):
@@ -164,12 +178,9 @@ class ClaimItemView(APIView):
             with transaction.atomic():
                 # Lock the row
                 item = (
-                    BillItem.objects.select_for_update()
-                    .get(id=item_id)
+                    BillItem.objects.select_for_update().get(id=item_id)
                 )
-
                 member = get_object_or_404(SessionMember, session=item.session, user=user)
-
                 if item.version != data["version"]:
                     return Response(
                         {
@@ -178,12 +189,13 @@ class ClaimItemView(APIView):
                         },
                         status=status.HTTP_409_CONFLICT,
                     )
+                current_claim_count = ItemClaim.objects.filter(item=item).count()
+                already_claimed_by_me = ItemClaim.objects.filter(item=item, member=member).exists()
 
-                # Item is already locked by someone else
-                if item.locked_by is not None and item.locked_by != member:
+                if not already_claimed_by_me and current_claim_count >= item.quantity:
                     return Response(
                         {
-                            "detail": f"Item is already claimed by {item.locked_by.user.display_name}.",
+                            "detail": f"This item has already been fully claimed ({item.quantity}/{item.quantity}).",
                             "item": BillItemSerializer(item).data,
                         },
                         status=status.HTTP_409_CONFLICT,
@@ -197,9 +209,9 @@ class ClaimItemView(APIView):
                 if not created:
                     # Member already claimed this item
                     return Response(ItemClaimSerializer(claim).data, status=status.HTTP_200_OK)
-
-                item.locked_by = member
-                item.locked_at = timezone.now()
+                if item.locked_by is None:
+                    item.locked_by = member
+                    item.locked_at = timezone.now()
                 item.version += 1
                 item.save(update_fields=["locked_by", "locked_at", "version"])
 
@@ -217,22 +229,23 @@ class ReleaseItemView(APIView):
         username = request.data.get("username", "").strip()
         if not username:
             return Response({"detail": "username is required."}, status=status.HTTP_400_BAD_REQUEST)
-
         user = get_object_or_404(User, username=username)
 
         with transaction.atomic():
             item = BillItem.objects.select_for_update().get(id=item_id)
             member = get_object_or_404(SessionMember, session=item.session, user=user)
-
             deleted_count, _ = ItemClaim.objects.filter(item=item, member=member).delete()
-
             if deleted_count == 0:
                 return Response({"detail": "No active claim found."}, status=status.HTTP_404_NOT_FOUND)
             if item.locked_by == member:
-                item.locked_by = None
-                item.locked_at = None
-                item.version += 1
-                item.save(update_fields=["locked_by", "locked_at", "version"])
-
+                next_claim = ItemClaim.objects.filter(item=item).exclude(member=member).first()
+                if next_claim:
+                    item.locked_by = next_claim.member
+                else:
+                    item.locked_by = None
+                    item.locked_at = None
+            item.version += 1
+            item.save(update_fields=["locked_by", "locked_at", "version"])
+        item.refresh_from_db()  
         _broadcast_item(item.session.invite_code, item)
         return Response(BillItemSerializer(item).data, status=status.HTTP_200_OK)

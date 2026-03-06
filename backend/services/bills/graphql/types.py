@@ -1,7 +1,7 @@
 import graphene
 from graphene_django import DjangoObjectType
 
-from services.bills.models import BillItem, Session, SessionMember, User
+from services.bills.models import BillItem, ItemClaim, Session, SessionMember, User
 
 
 class UserType(DjangoObjectType):
@@ -16,10 +16,30 @@ class SessionMemberType(DjangoObjectType):
         fields = ("id", "role", "is_online", "last_seen", "user")
 
 
+class ItemClaimType(DjangoObjectType):
+    member_username = graphene.String()
+    member_display_name = graphene.String()
+
+    class Meta:
+        model = ItemClaim
+        fields = ("id", "status", "created_at")
+
+    def resolve_member_username(self, info):
+        return self.member.user.username
+
+    def resolve_member_display_name(self, info):
+        return self.member.user.display_name
+
+
 class BillItemType(DjangoObjectType):
+    claims = graphene.List(ItemClaimType)
+
     class Meta:
         model = BillItem
         fields = ("id", "name", "price", "quantity", "version", "created_at")
+
+    def resolve_claims(self, info):
+        return self.claims.select_related("member__user").all()
 
 
 class SessionType(DjangoObjectType):
@@ -43,4 +63,4 @@ class SessionType(DjangoObjectType):
         return self.members.select_related("user").all()
 
     def resolve_items(self, info):
-        return self.items.all().order_by("created_at")
+        return self.items.prefetch_related("claims__member__user").order_by("created_at")
