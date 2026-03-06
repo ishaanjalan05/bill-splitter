@@ -3,11 +3,12 @@ import string
 
 from django.db import IntegrityError, transaction
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from services.bills.models import BillItem, Session, SessionMember, User
+from services.bills.models import BillItem, Session, SessionMember, User, ItemClaim
 from services.bills.rest.serializers import (
     BillItemCreateSerializer,
     BillItemSerializer,
@@ -16,6 +17,8 @@ from services.bills.rest.serializers import (
     SessionJoinSerializer,
     SessionMemberSerializer,
     SessionSerializer,
+    ClaimItemRequestSerializer,
+    ItemClaimSerializer,
 )
 
 
@@ -122,3 +125,86 @@ class BillItemDetailView(APIView):
         item = get_object_or_404(BillItem, id=item_id)
         item.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class ClaimItemView(APIView):
+    def post(self, request, item_id):
+        serializer = ClaimItemRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        user = get_object_or_404(User, username=data["username"])
+
+        try:
+            with transaction.atomic():
+                # Lock the row
+                item = (
+                    BillItem.objects.select_for_update()
+                    .select_related("locked_by")
+                    .get(id=item_id)
+                )
+
+                member = get_object_or_404(SessionMember, session=item.session, user=user)
+
+                if item.version != data["version"]:
+                    return Response(
+                        {
+                            "detail": "Item was updated by another user. Please refresh.",
+                            "item": BillItemSerializer(item).data,
+                        },
+                        status=status.HTTP_409_CONFLICT,
+                    )
+
+                # Item is already locked by someone else
+                if item.locked_by is not None and item.locked_by != member:
+                    return Response(
+                        {
+                            "detail": f"Item is already claimed by {item.locked_by.user.display_name}.",
+                            "item": BillItemSerializer(item).data,
+                        },
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                claim, created = ItemClaim.objects.get_or_create(
+                    item=item,
+                    member=member,
+                    defaults={"status": ItemClaim.Status.ACCEPTED, "decided_by": "user"},
+                )
+
+                if not created:
+                    # Member already claimed this item
+                    return Response(ItemClaimSerializer(claim).data, status=status.HTTP_200_OK)
+
+                item.locked_by = member
+                item.locked_at = timezone.now()
+                item.version += 1
+                item.save(update_fields=["locked_by", "locked_at", "version"])
+
+        except BillItem.DoesNotExist:
+            return Response({"detail": "Item not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        return Response(ItemClaimSerializer(claim).data, status=status.HTTP_201_CREATED)
+
+
+class ReleaseItemView(APIView):
+    def post(self, request, item_id):
+        username = request.data.get("username", "").strip()
+        if not username:
+            return Response({"detail": "username is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        user = get_object_or_404(User, username=username)
+
+        with transaction.atomic():
+            item = BillItem.objects.select_for_update().get(id=item_id)
+            member = get_object_or_404(SessionMember, session=item.session, user=user)
+
+            deleted_count, _ = ItemClaim.objects.filter(item=item, member=member).delete()
+
+            if deleted_count == 0:
+                return Response({"detail": "No active claim found."}, status=status.HTTP_404_NOT_FOUND)
+            if item.locked_by == member:
+                item.locked_by = None
+                item.locked_at = None
+                item.version += 1
+                item.save(update_fields=["locked_by", "locked_at", "version"])
+
+        return Response(BillItemSerializer(item).data, status=status.HTTP_200_OK)
