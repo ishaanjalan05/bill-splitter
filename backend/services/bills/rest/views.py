@@ -1,6 +1,9 @@
 import secrets
 import string
+import json
 
+from asgiref.sync import async_to_sync
+from channels.layers import get_channel_layer
 from django.db import IntegrityError, transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -21,6 +24,8 @@ from services.bills.rest.serializers import (
     ItemClaimSerializer,
 )
 
+_channel_layer = get_channel_layer()
+
 
 def _generate_invite_code(length: int = 8) -> str:
     alphabet = string.ascii_uppercase + string.digits
@@ -33,6 +38,20 @@ def _create_unique_invite_code() -> str:
         if not Session.objects.filter(invite_code=invite_code).exists():
             return invite_code
     raise RuntimeError("Unable to generate unique invite code")
+
+
+def _broadcast_item(invite_code: str, item) -> None:
+    from services.bills.rest.serializers import BillItemSerializer
+    payload = BillItemSerializer(item).data
+    payload_json = json.loads(json.dumps(payload, default=str))
+
+    async_to_sync(_channel_layer.group_send)(
+        f"bill_{invite_code.upper()}",
+        {
+            "type": "item_updated",
+            "item": payload_json,
+        },
+    )
 
 
 class SessionCreateView(APIView):
@@ -99,6 +118,11 @@ class SessionJoinView(APIView):
             except IntegrityError:
                 member = SessionMember.objects.get(session=session, user=user)
 
+        member_data = json.loads(json.dumps(SessionMemberSerializer(member).data, default=str))
+        async_to_sync(_channel_layer.group_send)(
+            f"bill_{session.invite_code.upper()}",
+            {"type": "member_joined", "member": member_data},
+        )
         return Response(SessionMemberSerializer(member).data, status=status.HTTP_201_CREATED)
 
 
@@ -117,8 +141,9 @@ class BillItemDetailView(APIView):
         serializer = BillItemUpdateSerializer(item, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
-        item.version += 1
-        item.save(update_fields=["version"])
+        # atom update to prevent race conditions
+        BillItem.objects.filter(id=item.id).update(version=models.F("version") + 1)
+        item.refresh_from_db()
         return Response(BillItemSerializer(item).data, status=status.HTTP_200_OK)
 
     def delete(self, request, item_id):
@@ -140,7 +165,6 @@ class ClaimItemView(APIView):
                 # Lock the row
                 item = (
                     BillItem.objects.select_for_update()
-                    .select_related("locked_by")
                     .get(id=item_id)
                 )
 
@@ -167,7 +191,7 @@ class ClaimItemView(APIView):
                 claim, created = ItemClaim.objects.get_or_create(
                     item=item,
                     member=member,
-                    defaults={"status": ItemClaim.Status.ACCEPTED, "decided_by": "user"},
+                    defaults={"status": ItemClaim.Status.ACCEPTED},
                 )
 
                 if not created:
@@ -181,6 +205,9 @@ class ClaimItemView(APIView):
 
         except BillItem.DoesNotExist:
             return Response({"detail": "Item not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        item.refresh_from_db()
+        _broadcast_item(item.session.invite_code, item)
 
         return Response(ItemClaimSerializer(claim).data, status=status.HTTP_201_CREATED)
 
@@ -207,4 +234,5 @@ class ReleaseItemView(APIView):
                 item.version += 1
                 item.save(update_fields=["locked_by", "locked_at", "version"])
 
+        _broadcast_item(item.session.invite_code, item)
         return Response(BillItemSerializer(item).data, status=status.HTTP_200_OK)
