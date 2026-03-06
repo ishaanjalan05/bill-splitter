@@ -1,9 +1,12 @@
 import secrets
 import string
 import json
+import os
 
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
+from django.conf import settings
+from django.core.files.storage import FileSystemStorage
 from django.db import IntegrityError, transaction, models
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -11,11 +14,13 @@ from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from services.bills.models import BillItem, Session, SessionMember, User, ItemClaim
+from services.bills.models import BillItem, Session, SessionMember, User, ItemClaim, ReceiptJob
 from services.bills.rest.serializers import (
     BillItemCreateSerializer,
     BillItemSerializer,
     BillItemUpdateSerializer,
+    ReceiptJobSerializer,
+    ReceiptUploadSerializer,
     SessionCreateSerializer,
     SessionJoinSerializer,
     SessionMemberSerializer,
@@ -25,6 +30,7 @@ from services.bills.rest.serializers import (
 )
 
 _channel_layer = get_channel_layer()
+_receipt_storage = FileSystemStorage(location=os.path.join(settings.MEDIA_ROOT, "receipts"))
 
 
 def _generate_invite_code(length: int = 8) -> str:
@@ -158,6 +164,26 @@ class SessionItemsCreateView(APIView):
         item = serializer.save(session=session)
         _broadcast_item_created(session.invite_code, item)
         return Response(BillItemSerializer(item).data, status=status.HTTP_201_CREATED)
+
+
+class SessionReceiptUploadView(APIView):
+    def post(self, request, session_id):
+        session = get_object_or_404(Session, id=session_id)
+        serializer = ReceiptUploadSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        receipt_file = serializer.validated_data["receipt"]
+        saved_name = _receipt_storage.save(receipt_file.name, receipt_file)
+        relative_path = os.path.join("receipts", saved_name)
+
+        job = ReceiptJob.objects.create(
+            session=session,
+            status=ReceiptJob.Status.QUEUED,
+            source_file_name=receipt_file.name,
+            image_path=relative_path,
+        )
+
+        return Response(ReceiptJobSerializer(job).data, status=status.HTTP_201_CREATED)
 
 
 class BillItemDetailView(APIView):

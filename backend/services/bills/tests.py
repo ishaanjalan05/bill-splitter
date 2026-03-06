@@ -1,9 +1,10 @@
 import json
 from decimal import Decimal
 
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 
-from services.bills.models import BillItem, Session, SessionMember, User
+from services.bills.models import BillItem, ReceiptJob, Session, SessionMember, User
 
 
 class GraphQLSessionQueryTests(TestCase):
@@ -58,3 +59,33 @@ class GraphQLSessionQueryTests(TestCase):
         self.assertEqual(result["leader"]["username"], "leader")
         self.assertEqual(len(result["members"]), 2)
         self.assertEqual(result["items"][0]["name"], "Pizza")
+
+
+class ReceiptUploadTests(TestCase):
+  def test_upload_receipt_creates_queued_job(self):
+    leader = User.objects.create(username="leader", display_name="Leader")
+    session = Session.objects.create(
+      name="Dinner",
+      invite_code="UPLD1234",
+      leader=leader,
+    )
+
+    response = self.client.post(
+      f"/api/sessions/{session.id}/upload-receipt/",
+      data={
+        "receipt": SimpleUploadedFile(
+          "receipt.txt",
+          b"burger 12.99\nfries 3.99",
+          content_type="text/plain",
+        )
+      },
+    )
+
+    self.assertEqual(response.status_code, 201)
+    payload = response.json()
+    job = ReceiptJob.objects.get(id=payload["id"])
+
+    self.assertEqual(job.session_id, session.id)
+    self.assertEqual(job.status, ReceiptJob.Status.QUEUED)
+    self.assertEqual(job.source_file_name, "receipt.txt")
+    self.assertTrue(job.image_path.startswith("receipts/"))
