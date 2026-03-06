@@ -1,9 +1,10 @@
 'use client';
 
 import { useParams, useSearchParams } from 'next/navigation';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE || 'http://localhost:8000';
+const WS_BASE = process.env.NEXT_PUBLIC_WS_BASE || 'ws://localhost:8000';
 
 const GET_SESSION_QUERY = `
   query GetSession($inviteCode: String!) {
@@ -30,6 +31,12 @@ const GET_SESSION_QUERY = `
         price
         quantity
         version
+        claims {
+          id
+          status
+          memberUsername
+          memberDisplayName
+        }
       }
     }
   }
@@ -73,6 +80,9 @@ export default function SessionPage() {
   const [mutating, setMutating] = useState(false);
   const [error, setError] = useState('');
 
+  const [claimingItemId, setClaimingItemId] = useState(null);
+  const [wsStatus, setWsStatus] = useState('disconnected');
+  const wsRef = useRef(null);
   const [newItemName, setNewItemName] = useState('');
   const [newItemPrice, setNewItemPrice] = useState('');
   const [newItemQuantity, setNewItemQuantity] = useState(1);
@@ -117,6 +127,119 @@ export default function SessionPage() {
   useEffect(() => {
     fetchSession();
   }, [fetchSession]);
+
+  useEffect(() => {
+    if (!inviteCode) return;
+
+    let reconnectTimer = null;
+
+    function connect() {
+      const ws = new WebSocket(`${WS_BASE}/ws/bill/${inviteCode}/`);
+      wsRef.current = ws;
+      setWsStatus('connecting');
+
+      ws.onopen = () => {
+        setWsStatus('connected');
+      };
+
+      ws.onmessage = (event) => {
+        let msg;
+        try {
+          msg = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+
+        if (msg.type === 'ITEM_UPDATED') {
+          setSession((prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              items: prev.items.map((item) =>
+                item.id === msg.item.id
+                  ? {
+                    ...item,
+                    ...msg.item,
+                    claims: (msg.item.claims || []).map((c) => ({
+                      id: c.id,
+                      status: c.status,
+                      memberUsername: c.member_display,
+                      memberDisplayName: c.member_display,
+                    })),
+                  }
+                  : item
+              ),
+            };
+          });
+        }
+
+        if (msg.type === 'MEMBER_JOINED') {
+          setSession((prev) => {
+            if (!prev) return prev;
+            const already = prev.members.some((m) => m.id === msg.member.id);
+            if (already) return prev;
+            return { ...prev, members: [...prev.members, msg.member] };
+          });
+        }
+      };
+
+      ws.onerror = () => {
+        setWsStatus('error');
+      };
+
+      ws.onclose = () => {
+        setWsStatus('disconnected');
+        reconnectTimer = setTimeout(() => {
+          fetchSession().then(connect);
+        }, 3000);
+      };
+    }
+
+    connect();
+
+    return () => {
+      clearTimeout(reconnectTimer);
+      if (wsRef.current) {
+        wsRef.current.onclose = null;
+        wsRef.current.close();
+      }
+    };
+  }, [inviteCode, fetchSession]);
+
+  const claimItem = async (item) => {
+    setClaimingItemId(item.id);
+    setError('');
+    try {
+      await requestJson(`${API_BASE}/api/items/${item.id}/claim/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, version: item.version }),
+      });
+      await fetchSession();
+    } catch (claimError) {
+      setError(claimError.message);
+      await fetchSession();
+    } finally {
+      setClaimingItemId(null);
+    }
+  };
+
+  const releaseItem = async (item) => {
+    setClaimingItemId(item.id);
+    setError('');
+    try {
+      await requestJson(`${API_BASE}/api/items/${item.id}/release/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username }),
+      });
+    } catch (releaseError) {
+      setError(releaseError.message);
+      await fetchSession();
+    } finally {
+      setClaimingItemId(null);
+    }
+  };
 
   const addItem = async (event) => {
     event.preventDefault();
@@ -209,9 +332,19 @@ export default function SessionPage() {
     }
   };
 
+  const myClaimOn = (item) => {
+    return item.locked_by_display === username || item.lockedByDisplay === username;
+  };
+
   return (
     <main className="mx-auto max-w-5xl p-4">
       <h1 className="text-2xl font-bold">{session?.name || 'Session'}</h1>
+      <span className={`text-xs px-2 py-1 rounded-full ${wsStatus === 'connected' ? 'bg-green-100 text-green-700' :
+          wsStatus === 'connecting' ? 'bg-yellow-100 text-yellow-700' :
+            'bg-red-100 text-red-700'
+        }`}>
+        {wsStatus}
+      </span>
       <p className="mt-1 text-sm">Invite code: {inviteCode || '-'}</p>
       <p className="text-sm">User: {username}</p>
 
@@ -274,12 +407,20 @@ export default function SessionPage() {
                 <th className="border px-2 py-1 text-left">Name</th>
                 <th className="border px-2 py-1 text-left">Price</th>
                 <th className="border px-2 py-1 text-left">Quantity</th>
+                <th className="border px-2 py-1 text-left">Claimed by</th>
                 <th className="border px-2 py-1 text-left">Actions</th>
               </tr>
             </thead>
             <tbody>
               {(session?.items || []).map((item) => {
                 const isEditing = editingItemId === item.id;
+                const isClaiming = claimingItemId === item.id;
+                const claims = item.claims || [];
+                const claimCount = claims.length;
+                const isMine = claims.some((c) => c.memberUsername === username);
+                const isFull = claimCount >= item.quantity;
+                const canClaim = !isMine && !isFull;
+                const isTaken = isFull && !isMine;
 
                 return (
                   <tr key={item.id}>
@@ -318,7 +459,26 @@ export default function SessionPage() {
                           onChange={(event) => setEditQuantity(event.target.value)}
                         />
                       ) : (
-                        item.quantity
+                        `${claimCount}/${item.quantity}`
+                      )}
+                    </td>
+                    <td className="border px-2 py-1">
+                      {claims.length === 0 ? (
+                        <span className="text-gray-300">—</span>
+                      ) : (
+                        <div className="flex flex-wrap gap-1">
+                          {claims.map((c) => (
+                            <span
+                              key={c.id}
+                              className={`text-xs px-1 rounded ${c.memberUsername === username
+                                  ? 'bg-green-100 text-green-700 font-medium'
+                                  : 'bg-gray-100 text-gray-600'
+                                }`}
+                            >
+                              {c.memberUsername === username ? 'You' : c.memberDisplayName}
+                            </span>
+                          ))}
+                        </div>
                       )}
                     </td>
                     <td className="border px-2 py-1">
@@ -345,7 +505,31 @@ export default function SessionPage() {
                           Edit
                         </button>
                       )}
-
+                      {canClaim && (
+                        <button
+                          type="button"
+                          className="rounded border px-2 py-1 bg-blue-50 hover:bg-blue-100 disabled:opacity-50"
+                          onClick={() => claimItem(item)}
+                          disabled={isClaiming}
+                        >
+                          {isClaiming ? '...' : 'Claim'}
+                        </button>
+                      )}
+                      {isMine && (
+                        <button
+                          type="button"
+                          className="rounded border px-2 py-1 bg-yellow-50 hover:bg-yellow-100 disabled:opacity-50"
+                          onClick={() => releaseItem(item)}
+                          disabled={isClaiming}
+                        >
+                          {isClaiming ? '...' : 'Release'}
+                        </button>
+                      )}
+                      {isTaken && (
+                        <button type="button" className="rounded border px-2 py-1 opacity-40" disabled>
+                          Taken
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="rounded border px-2 py-1"

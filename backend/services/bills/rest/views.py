@@ -1,13 +1,17 @@
 import secrets
 import string
+import json
 
-from django.db import IntegrityError, transaction
+from asgiref.sync import async_to_sync
+from channels.layers import get_channel_layer
+from django.db import IntegrityError, transaction, models
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from services.bills.models import BillItem, Session, SessionMember, User
+from services.bills.models import BillItem, Session, SessionMember, User, ItemClaim
 from services.bills.rest.serializers import (
     BillItemCreateSerializer,
     BillItemSerializer,
@@ -16,7 +20,11 @@ from services.bills.rest.serializers import (
     SessionJoinSerializer,
     SessionMemberSerializer,
     SessionSerializer,
+    ClaimItemRequestSerializer,
+    ItemClaimSerializer,
 )
+
+_channel_layer = get_channel_layer()
 
 
 def _generate_invite_code(length: int = 8) -> str:
@@ -30,6 +38,20 @@ def _create_unique_invite_code() -> str:
         if not Session.objects.filter(invite_code=invite_code).exists():
             return invite_code
     raise RuntimeError("Unable to generate unique invite code")
+
+
+def _broadcast_item(invite_code: str, item) -> None:
+    from services.bills.rest.serializers import BillItemSerializer
+    payload = BillItemSerializer(item).data
+    payload_json = json.loads(json.dumps(payload, default=str))
+
+    async_to_sync(_channel_layer.group_send)(
+        f"bill_{invite_code.upper()}",
+        {
+            "type": "item_updated",
+            "item": payload_json,
+        },
+    )
 
 
 class SessionCreateView(APIView):
@@ -96,6 +118,11 @@ class SessionJoinView(APIView):
             except IntegrityError:
                 member = SessionMember.objects.get(session=session, user=user)
 
+        member_data = json.loads(json.dumps(SessionMemberSerializer(member).data, default=str))
+        async_to_sync(_channel_layer.group_send)(
+            f"bill_{session.invite_code.upper()}",
+            {"type": "member_joined", "member": member_data},
+        )
         return Response(SessionMemberSerializer(member).data, status=status.HTTP_201_CREATED)
 
 
@@ -110,15 +137,115 @@ class SessionItemsCreateView(APIView):
 
 class BillItemDetailView(APIView):
     def patch(self, request, item_id):
-        item = get_object_or_404(BillItem, id=item_id)
-        serializer = BillItemUpdateSerializer(item, data=request.data, partial=True)
-        serializer.is_valid(raise_exception=True)
-        serializer.save()
-        item.version += 1
-        item.save(update_fields=["version"])
+        with transaction.atomic():
+            item = get_object_or_404(BillItem, id=item_id)
+            serializer = BillItemUpdateSerializer(item, data=request.data, partial=True)
+            serializer.is_valid(raise_exception=True)
+            new_quantity = serializer.validated_data.get("quantity")
+            if new_quantity is not None:
+                current_claims = ItemClaim.objects.filter(item=item).count()
+                if new_quantity < current_claims:
+                    return Response(
+                        {
+                            "detail": f"Cannot reduce quantity to {new_quantity}: "
+                                      f"{current_claims} member(s) have already claimed this item."
+                        },
+                        status=status.HTTP_409_CONFLICT,
+                    )
+
+            serializer.save()
+            BillItem.objects.filter(id=item.id).update(version=models.F("version") + 1)  # 【修改】原子更新版本号
+            item.refresh_from_db()                                          # 【新增】
+
+        _broadcast_item(item.session.invite_code, item)                     # 【新增】广播变更
         return Response(BillItemSerializer(item).data, status=status.HTTP_200_OK)
 
     def delete(self, request, item_id):
         item = get_object_or_404(BillItem, id=item_id)
         item.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class ClaimItemView(APIView):
+    def post(self, request, item_id):
+        serializer = ClaimItemRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        user = get_object_or_404(User, username=data["username"])
+
+        try:
+            with transaction.atomic():
+                # Lock the row
+                item = (
+                    BillItem.objects.select_for_update().get(id=item_id)
+                )
+                member = get_object_or_404(SessionMember, session=item.session, user=user)
+                if item.version != data["version"]:
+                    return Response(
+                        {
+                            "detail": "Item was updated by another user. Please refresh.",
+                            "item": BillItemSerializer(item).data,
+                        },
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                current_claim_count = ItemClaim.objects.filter(item=item).count()
+                already_claimed_by_me = ItemClaim.objects.filter(item=item, member=member).exists()
+
+                if not already_claimed_by_me and current_claim_count >= item.quantity:
+                    return Response(
+                        {
+                            "detail": f"This item has already been fully claimed ({item.quantity}/{item.quantity}).",
+                            "item": BillItemSerializer(item).data,
+                        },
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                claim, created = ItemClaim.objects.get_or_create(
+                    item=item,
+                    member=member,
+                    defaults={"status": ItemClaim.Status.ACCEPTED},
+                )
+
+                if not created:
+                    # Member already claimed this item
+                    return Response(ItemClaimSerializer(claim).data, status=status.HTTP_200_OK)
+                if item.locked_by is None:
+                    item.locked_by = member
+                    item.locked_at = timezone.now()
+                item.version += 1
+                item.save(update_fields=["locked_by", "locked_at", "version"])
+
+        except BillItem.DoesNotExist:
+            return Response({"detail": "Item not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        item.refresh_from_db()
+        _broadcast_item(item.session.invite_code, item)
+
+        return Response(ItemClaimSerializer(claim).data, status=status.HTTP_201_CREATED)
+
+
+class ReleaseItemView(APIView):
+    def post(self, request, item_id):
+        username = request.data.get("username", "").strip()
+        if not username:
+            return Response({"detail": "username is required."}, status=status.HTTP_400_BAD_REQUEST)
+        user = get_object_or_404(User, username=username)
+
+        with transaction.atomic():
+            item = BillItem.objects.select_for_update().get(id=item_id)
+            member = get_object_or_404(SessionMember, session=item.session, user=user)
+            deleted_count, _ = ItemClaim.objects.filter(item=item, member=member).delete()
+            if deleted_count == 0:
+                return Response({"detail": "No active claim found."}, status=status.HTTP_404_NOT_FOUND)
+            if item.locked_by == member:
+                next_claim = ItemClaim.objects.filter(item=item).exclude(member=member).first()
+                if next_claim:
+                    item.locked_by = next_claim.member
+                else:
+                    item.locked_by = None
+                    item.locked_at = None
+            item.version += 1
+            item.save(update_fields=["locked_by", "locked_at", "version"])
+        item.refresh_from_db()  
+        _broadcast_item(item.session.invite_code, item)
+        return Response(BillItemSerializer(item).data, status=status.HTTP_200_OK)

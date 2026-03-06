@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from services.bills.models import BillItem, Session, SessionMember, User
+from services.bills.models import BillItem, Session, SessionMember, User, ItemClaim
 
 
 class BasicUserSerializer(serializers.ModelSerializer):
@@ -95,7 +95,28 @@ class BillItemUpdateSerializer(serializers.ModelSerializer):
         return value
 
 
+class ItemClaimSerializer(serializers.ModelSerializer):
+    member_display = serializers.CharField(source="member.user.display_name", read_only=True)
+    member_username = serializers.CharField(source="member.user.username", read_only=True)
+
+    class Meta:
+        model = ItemClaim
+        fields = ["id", "item", "member", "member_display", "member_username", "status", "created_at", "updated_at"]
+
+
+class ClaimItemRequestSerializer(serializers.Serializer):
+    username = serializers.CharField(max_length=150)
+    version = serializers.IntegerField(min_value=1)
+
+
 class BillItemSerializer(serializers.ModelSerializer):
+    locked_by_display = serializers.CharField(source="locked_by.user.display_name", read_only=True, default=None)
+    claims = ItemClaimSerializer(many=True, read_only=True)
+
     class Meta:
         model = BillItem
-        fields = ["id", "session", "name", "price", "quantity", "version", "created_at"]
+        fields = [
+            "id", "session", "name", "price", "quantity",
+            "locked_by", "locked_by_display", "locked_at",
+            "version", "created_at", "claims",
+        ]

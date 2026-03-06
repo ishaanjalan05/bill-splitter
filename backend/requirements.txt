@@ -3,3 +3,8 @@ djangorestframework
 django-cors-headers
 graphene-django
 psycopg[binary]
+dj-database-url
+python-dotenv
+channels
+channels-redis
+daphne

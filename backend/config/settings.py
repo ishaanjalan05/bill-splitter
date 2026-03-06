@@ -14,6 +14,8 @@ ALLOWED_HOSTS = [h.strip() for h in os.getenv("DJANGO_ALLOWED_HOSTS", "localhost
 
 
 INSTALLED_APPS = [
+    "daphne",
+    "channels",
     "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
@@ -118,3 +120,17 @@ CORS_ALLOWED_ORIGINS = [
 GRAPHENE = {
     "SCHEMA": "services.bills.graphql.schema.schema",
 }
+
+CHANNEL_LAYERS = {
+    "default": {
+        "BACKEND": "channels_redis.core.RedisChannelLayer",
+        "CONFIG": {
+            "hosts": [(
+                os.getenv("REDIS_HOST", "localhost"),
+                int(os.getenv("REDIS_PORT", 6379)),
+            )],
+        },
+    },
+}
+
+CORS_ALLOW_ALL_ORIGINS = DEBUG

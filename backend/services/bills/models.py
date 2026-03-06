@@ -19,6 +19,8 @@ class Session(models.Model):
         ACTIVE = "ACTIVE", "Active"
         ARCHIVED = "ARCHIVED", "Archived"
         DELETED = "DELETED", "Deleted"
+        WAITING = "WAITING", "Waiting"
+        PROCESSING = "PROCESSING", "Processing"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=255)
@@ -62,6 +64,38 @@ class BillItem(models.Model):
     quantity = models.IntegerField(default=1)
     version = models.IntegerField(default=1)
     created_at = models.DateTimeField(auto_now_add=True)
+    locked_by = models.ForeignKey(
+        "SessionMember",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="locked_items",
+    )
+    locked_at = models.DateTimeField(null=True, blank=True)
 
     def __str__(self) -> str:
         return self.name
+
+class ItemClaim(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        ACCEPTED = "ACCEPTED", "Accepted"
+        REJECTED = "REJECTED", "Rejected"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    item = models.ForeignKey(BillItem, on_delete=models.CASCADE, related_name="claims")
+    member = models.ForeignKey(SessionMember, on_delete=models.CASCADE, related_name="claims")
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["item", "member"],
+                name="unique_item_member_claim",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.member} → {self.item} ({self.status})"
