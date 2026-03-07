@@ -1,0 +1,3 @@
+burger 12.99
+fries 3.99
+cola 2.50

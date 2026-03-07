@@ -1,10 +1,45 @@
 import time
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
 
 from django.core.management.base import BaseCommand
 from django.utils import timezone
 
-from services.bills.models import ReceiptJob, Session
+from django.conf import settings
+
+from services.bills.models import BillItem, ReceiptJob, Session
 from services.bills.queue import dequeue_receipt_job
+
+
+def _parse_mock_receipt(job: ReceiptJob) -> list[dict]:
+	path = Path(settings.MEDIA_ROOT) / job.image_path
+	if not path.exists():
+		return []
+
+	items = []
+	for raw_line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+		line = raw_line.strip()
+		if not line:
+			continue
+		parts = line.rsplit(" ", 1)
+		name = parts[0].strip() if parts else ""
+		price_text = parts[1].strip() if len(parts) == 2 else ""
+		if not name:
+			continue
+		try:
+			price = Decimal(price_text)
+		except (InvalidOperation, ValueError):
+			price = Decimal("0.00")
+		items.append({"name": name.title(), "price": price, "quantity": 1})
+
+	if items:
+		return items
+
+	return [
+		{"name": "Burger", "price": Decimal("12.99"), "quantity": 1},
+		{"name": "Fries", "price": Decimal("3.99"), "quantity": 1},
+		{"name": "Cola", "price": Decimal("2.50"), "quantity": 1},
+	]
 
 
 class Command(BaseCommand):
@@ -40,7 +75,7 @@ class Command(BaseCommand):
 			job.status = ReceiptJob.Status.PROCESSING
 			job.started_at = timezone.now()
 			job.progress_current = 1
-			job.progress_total = 2
+			job.progress_total = 3
 			job.error_message = ""
 			job.save(update_fields=["status", "started_at", "progress_current", "progress_total", "error_message"])
 
@@ -50,10 +85,25 @@ class Command(BaseCommand):
 
 			time.sleep(1)
 
+			items = _parse_mock_receipt(job)
+			for item_data in items:
+				BillItem.objects.create(
+					session=job.session,
+					name=item_data["name"],
+					price=item_data["price"],
+					quantity=item_data["quantity"],
+				)
+
+			job.progress_current = 2
+			job.progress_total = 3
+			job.save(update_fields=["progress_current", "progress_total"])
+
+			time.sleep(1)
+
 			job.status = ReceiptJob.Status.COMPLETED
 			job.finished_at = timezone.now()
-			job.progress_current = 2
-			job.progress_total = 2
+			job.progress_current = 3
+			job.progress_total = 3
 			job.save(update_fields=["status", "finished_at", "progress_current", "progress_total"])
 
 			if job.session.status != Session.Status.ACTIVE:
