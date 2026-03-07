@@ -36,3 +36,6 @@ Users can observe receipt processing progress, imported bill items automatically
 
 ## Tradeoffs
 Using Redis and background workers increases infrastructure complexity compared to synchronous processing. Furthermore, the system relies on polling to obtain job progress instead of using WebSocket streaming, which requires further improvement. Meanwhile, the current work is a mock work, not a real receipt identification process.
+
+## Comments
+LGTM
