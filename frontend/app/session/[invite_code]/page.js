@@ -21,6 +21,7 @@ const GET_SESSION_QUERY = `
         id
         status
         sourceFileName
+        errorMessage
         progressCurrent
         progressTotal
         createdAt
@@ -526,8 +527,13 @@ export default function SessionPage() {
               {visibleReceiptJob.status === 'COMPLETED' ? (
                 <p>Receipt finished processing. Imported items have been appended below.</p>
               ) : null}
+              {visibleReceiptJob.status === 'FAILED' ? (
+                <p className="text-red-700">
+                  Receipt processing failed{visibleReceiptJob.errorMessage ? `: ${visibleReceiptJob.errorMessage}` : '.'}
+                </p>
+              ) : null}
             </div>
-            {visibleReceiptJob.status === 'COMPLETED' ? (
+            {visibleReceiptJob.status === 'COMPLETED' || visibleReceiptJob.status === 'FAILED' ? (
               <button
                 type="button"
                 className="rounded border px-2 py-1 text-xs"
