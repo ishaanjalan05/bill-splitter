@@ -226,7 +226,20 @@ export default function SessionPage() {
             };
           });
         }
-
+        if (msg.type === 'ITEM_CREATED') {
+          setSession((prev) => {
+            if (!prev) return prev;
+            const exists = prev.items.some((i) => i.id === msg.item.id);
+            if (exists) return prev;
+            return { ...prev, items: [...prev.items, msg.item] };
+          });
+        }
+        if (msg.type === 'ITEM_DELETED') {
+          setSession((prev) => {
+            if (!prev) return prev;
+            return { ...prev, items: prev.items.filter((i) => i.id !== msg.item_id) };
+          });
+        }
         if (msg.type === 'MEMBER_JOINED') {
           setSession((prev) => {
             if (!prev) return prev;
