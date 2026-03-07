@@ -12,9 +12,19 @@ const GET_SESSION_QUERY = `
       id
       name
       inviteCode
+      status
       leader {
         username
         displayName
+      }
+      receiptJobs {
+        id
+        status
+        sourceFileName
+        progressCurrent
+        progressTotal
+        createdAt
+        finishedAt
       }
       members {
         id
@@ -86,18 +96,43 @@ export default function SessionPage() {
   const [newItemName, setNewItemName] = useState('');
   const [newItemPrice, setNewItemPrice] = useState('');
   const [newItemQuantity, setNewItemQuantity] = useState(1);
+  const [receiptFile, setReceiptFile] = useState(null);
+  const [uploadingReceipt, setUploadingReceipt] = useState(false);
+  const [dismissedJobId, setDismissedJobId] = useState(null);
 
   const [editingItemId, setEditingItemId] = useState(null);
   const [editName, setEditName] = useState('');
   const [editPrice, setEditPrice] = useState('');
   const [editQuantity, setEditQuantity] = useState(1);
 
-  const fetchSession = useCallback(async () => {
+  const latestReceiptJob = useMemo(() => {
+    if (!session?.receiptJobs?.length) {
+      return null;
+    }
+
+    return session.receiptJobs[0];
+  }, [session]);
+
+  const visibleReceiptJob = useMemo(() => {
+    if (!latestReceiptJob) {
+      return null;
+    }
+
+    if (latestReceiptJob.id === dismissedJobId && latestReceiptJob.status === 'COMPLETED') {
+      return null;
+    }
+
+    return latestReceiptJob;
+  }, [latestReceiptJob, dismissedJobId]);
+
+  const fetchSession = useCallback(async ({ silent = false } = {}) => {
     if (!inviteCode) {
       return;
     }
 
-    setLoading(true);
+    if (!silent) {
+      setLoading(true);
+    }
     setError('');
 
     try {
@@ -120,13 +155,31 @@ export default function SessionPage() {
     } catch (fetchError) {
       setError(fetchError.message);
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, [inviteCode]);
 
   useEffect(() => {
     fetchSession();
   }, [fetchSession]);
+
+  useEffect(() => {
+    if (!latestReceiptJob) {
+      return undefined;
+    }
+
+    if (latestReceiptJob.status === 'COMPLETED' || latestReceiptJob.status === 'FAILED') {
+      return undefined;
+    }
+
+    const intervalId = setInterval(() => {
+      fetchSession({ silent: true });
+    }, 2000);
+
+    return () => clearInterval(intervalId);
+  }, [latestReceiptJob, fetchSession]);
 
   useEffect(() => {
     if (!inviteCode) return;
@@ -274,6 +327,38 @@ export default function SessionPage() {
     }
   };
 
+  const uploadReceipt = async (event) => {
+    event.preventDefault();
+    if (!session?.id || !receiptFile) {
+      return;
+    }
+
+    setUploadingReceipt(true);
+    setError('');
+
+    try {
+      const formData = new FormData();
+      formData.append('receipt', receiptFile);
+
+      await requestJson(`${API_BASE}/api/sessions/${session.id}/upload-receipt/`, {
+        method: 'POST',
+        body: formData,
+      });
+
+      setDismissedJobId(null);
+      setReceiptFile(null);
+      const input = document.getElementById('receipt-upload-input');
+      if (input) {
+        input.value = '';
+      }
+      await fetchSession({ silent: true });
+    } catch (uploadError) {
+      setError(uploadError.message);
+    } finally {
+      setUploadingReceipt(false);
+    }
+  };
+
   const startEdit = (item) => {
     setEditingItemId(item.id);
     setEditName(item.name);
@@ -396,6 +481,63 @@ export default function SessionPage() {
             {mutating ? 'Saving...' : 'Add'}
           </button>
         </form>
+      </section>
+
+      <section className="mt-6">
+        <h2 className="text-lg font-semibold">Import Receipt</h2>
+        <form className="mt-2 flex flex-col gap-2 md:flex-row md:items-center" onSubmit={uploadReceipt}>
+          <input
+            id="receipt-upload-input"
+            className="block w-full rounded border px-2 py-1 text-sm md:max-w-sm"
+            type="file"
+            onChange={(event) => setReceiptFile(event.target.files?.[0] || null)}
+            disabled={uploadingReceipt}
+          />
+          <button
+            type="submit"
+            className="rounded border px-3 py-1"
+            disabled={uploadingReceipt || !receiptFile || !session?.id}
+          >
+            {uploadingReceipt ? 'Uploading...' : 'Import Receipt'}
+          </button>
+        </form>
+
+        {visibleReceiptJob ? (
+          <div className={`mt-3 flex items-start justify-between gap-3 rounded border p-3 text-sm ${
+            visibleReceiptJob.status === 'FAILED'
+              ? 'border-red-200 bg-red-50'
+              : visibleReceiptJob.status === 'COMPLETED'
+                ? 'border-green-200 bg-green-50'
+                : visibleReceiptJob.status === 'PROCESSING'
+                  ? 'border-blue-200 bg-blue-50'
+                  : 'border-amber-200 bg-amber-50'
+          }`}>
+            <div className="space-y-1">
+              <p className="font-medium">Receipt import: {visibleReceiptJob.sourceFileName}</p>
+              <p>
+                {visibleReceiptJob.status} · {visibleReceiptJob.progressCurrent}/{visibleReceiptJob.progressTotal || 0}
+              </p>
+              {visibleReceiptJob.status === 'QUEUED' ? (
+                <p>Job queued. Waiting for the background worker.</p>
+              ) : null}
+              {visibleReceiptJob.status === 'PROCESSING' ? (
+                <p>Processing in the background. New bill items will appear automatically.</p>
+              ) : null}
+              {visibleReceiptJob.status === 'COMPLETED' ? (
+                <p>Receipt finished processing. Imported items have been appended below.</p>
+              ) : null}
+            </div>
+            {visibleReceiptJob.status === 'COMPLETED' ? (
+              <button
+                type="button"
+                className="rounded border px-2 py-1 text-xs"
+                onClick={() => setDismissedJobId(visibleReceiptJob.id)}
+              >
+                Dismiss
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </section>
 
       <section className="mt-6">
