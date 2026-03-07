@@ -1,0 +1,2 @@
+burger 12.99
+fries 3.99

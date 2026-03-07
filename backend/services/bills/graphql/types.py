@@ -1,7 +1,7 @@
 import graphene
 from graphene_django import DjangoObjectType
 
-from services.bills.models import BillItem, ItemClaim, Session, SessionMember, User
+from services.bills.models import BillItem, ItemClaim, ReceiptJob, Session, SessionMember, User
 
 
 class UserType(DjangoObjectType):
@@ -42,9 +42,27 @@ class BillItemType(DjangoObjectType):
         return self.claims.select_related("member__user").all()
 
 
+class ReceiptJobType(DjangoObjectType):
+    class Meta:
+        model = ReceiptJob
+        fields = (
+            "id",
+            "status",
+            "source_file_name",
+            "image_path",
+            "error_message",
+            "progress_current",
+            "progress_total",
+            "created_at",
+            "started_at",
+            "finished_at",
+        )
+
+
 class SessionType(DjangoObjectType):
     members = graphene.List(SessionMemberType)
     items = graphene.List(BillItemType)
+    receipt_jobs = graphene.List(ReceiptJobType)
 
     class Meta:
         model = Session
@@ -64,3 +82,6 @@ class SessionType(DjangoObjectType):
 
     def resolve_items(self, info):
         return self.items.prefetch_related("claims__member__user").order_by("created_at")
+
+    def resolve_receipt_jobs(self, info):
+        return self.receipt_jobs.all().order_by("-created_at")
