@@ -60,6 +60,30 @@ def _broadcast_item(invite_code: str, item) -> None:
     )
 
 
+def _broadcast_item_created(invite_code: str, item) -> None:
+    from services.bills.rest.serializers import BillItemSerializer
+    payload = BillItemSerializer(item).data
+    payload_json = json.loads(json.dumps(payload, default=str))
+
+    async_to_sync(_channel_layer.group_send)(
+        f"bill_{invite_code.upper()}",
+        {
+            "type": "item_created",
+            "item": payload_json,
+        },
+    )
+
+
+def _broadcast_item_deleted(invite_code: str, item_id) -> None:
+    async_to_sync(_channel_layer.group_send)(
+        f"bill_{invite_code.upper()}",
+        {
+            "type": "item_deleted",
+            "item_id": str(item_id),
+        },
+    )
+
+
 class SessionCreateView(APIView):
     def post(self, request):
         serializer = SessionCreateSerializer(data=request.data)
@@ -138,6 +162,7 @@ class SessionItemsCreateView(APIView):
         serializer = BillItemCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         item = serializer.save(session=session)
+        _broadcast_item_created(session.invite_code, item)
         return Response(BillItemSerializer(item).data, status=status.HTTP_201_CREATED)
 
 
@@ -188,7 +213,10 @@ class BillItemDetailView(APIView):
 
     def delete(self, request, item_id):
         item = get_object_or_404(BillItem, id=item_id)
+        invite_code = item.session.invite_code
+        item_id_val = item.id
         item.delete()
+        _broadcast_item_deleted(invite_code, item_id_val)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 

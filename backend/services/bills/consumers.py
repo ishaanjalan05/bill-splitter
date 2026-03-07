@@ -31,6 +31,18 @@ class BillConsumer(AsyncWebsocketConsumer):
             "item": event["item"],
         }))
 
+    async def item_created(self, event):
+        await self.send(text_data=json.dumps({
+            "type": "ITEM_CREATED",
+            "item": event["item"],
+        }))
+
+    async def item_deleted(self, event):
+        await self.send(text_data=json.dumps({
+            "type": "ITEM_DELETED",
+            "item_id": event["item_id"],
+        }))
+
     async def member_joined(self, event):
         await self.send(text_data=json.dumps({
             "type": "MEMBER_JOINED",
