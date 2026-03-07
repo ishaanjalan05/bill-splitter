@@ -2,6 +2,7 @@ import time
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from django.db import transaction
 from django.core.management.base import BaseCommand
 from django.utils import timezone
 
@@ -16,8 +17,16 @@ def _parse_mock_receipt(job: ReceiptJob) -> list[dict]:
 	if not path.exists():
 		return []
 
+	if path.suffix.lower() not in {".txt", ".csv", ".md"}:
+		return [
+			{"name": "Burger", "price": Decimal("12.99"), "quantity": 1},
+			{"name": "Fries", "price": Decimal("3.99"), "quantity": 1},
+			{"name": "Cola", "price": Decimal("2.50"), "quantity": 1},
+		]
+
 	items = []
-	for raw_line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+	content = path.read_bytes().replace(b"\x00", b"")
+	for raw_line in content.decode("utf-8", errors="ignore").splitlines():
 		line = raw_line.strip()
 		if not line:
 			continue
@@ -71,7 +80,9 @@ class Command(BaseCommand):
 					return
 				continue
 
-			self.stdout.write(f"Processing receipt job {job.id}")
+			self.stdout.write(
+				f"Processing receipt job {job.id} for session {job.session_id} ({job.source_file_name})"
+			)
 			job.status = ReceiptJob.Status.PROCESSING
 			job.started_at = timezone.now()
 			job.progress_current = 1
@@ -83,34 +94,60 @@ class Command(BaseCommand):
 				job.session.status = Session.Status.PROCESSING
 				job.session.save(update_fields=["status"])
 
-			time.sleep(1)
+			try:
+				time.sleep(1)
 
-			items = _parse_mock_receipt(job)
-			for item_data in items:
-				BillItem.objects.create(
-					session=job.session,
-					name=item_data["name"],
-					price=item_data["price"],
-					quantity=item_data["quantity"],
+				with transaction.atomic():
+					job = ReceiptJob.objects.select_for_update().select_related("session").get(id=job.id)
+					if job.status == ReceiptJob.Status.COMPLETED:
+						self.stdout.write(f"Receipt job {job.id} already completed; skipping")
+						if process_once:
+							return
+						continue
+
+					items = _parse_mock_receipt(job)
+					for item_data in items:
+						BillItem.objects.create(
+							session=job.session,
+							name=item_data["name"],
+							price=item_data["price"],
+							quantity=item_data["quantity"],
+						)
+
+					job.progress_current = 2
+					job.progress_total = 3
+					job.save(update_fields=["progress_current", "progress_total"])
+
+				time.sleep(1)
+
+				with transaction.atomic():
+					job = ReceiptJob.objects.select_for_update().select_related("session").get(id=job.id)
+					job.status = ReceiptJob.Status.COMPLETED
+					job.finished_at = timezone.now()
+					job.progress_current = 3
+					job.progress_total = 3
+					job.save(update_fields=["status", "finished_at", "progress_current", "progress_total"])
+
+					if job.session.status != Session.Status.ACTIVE:
+						job.session.status = Session.Status.ACTIVE
+						job.session.save(update_fields=["status"])
+
+				self.stdout.write(
+					self.style.SUCCESS(
+						f"Completed receipt job {job.id} for session {job.session_id} with {job.session.items.count()} items"
+					)
 				)
+			except Exception as exc:
+				job.status = ReceiptJob.Status.FAILED
+				job.finished_at = timezone.now()
+				job.error_message = str(exc)[:1000]
+				job.save(update_fields=["status", "finished_at", "error_message"])
 
-			job.progress_current = 2
-			job.progress_total = 3
-			job.save(update_fields=["progress_current", "progress_total"])
+				if job.session.status != Session.Status.ACTIVE:
+					job.session.status = Session.Status.ACTIVE
+					job.session.save(update_fields=["status"])
 
-			time.sleep(1)
-
-			job.status = ReceiptJob.Status.COMPLETED
-			job.finished_at = timezone.now()
-			job.progress_current = 3
-			job.progress_total = 3
-			job.save(update_fields=["status", "finished_at", "progress_current", "progress_total"])
-
-			if job.session.status != Session.Status.ACTIVE:
-				job.session.status = Session.Status.ACTIVE
-				job.session.save(update_fields=["status"])
-
-			self.stdout.write(self.style.SUCCESS(f"Completed receipt job {job.id}"))
+				self.stderr.write(self.style.ERROR(f"Failed receipt job {job.id}: {exc}"))
 
 			if process_once:
 				return
