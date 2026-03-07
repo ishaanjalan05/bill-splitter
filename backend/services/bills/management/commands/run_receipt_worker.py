@@ -1,0 +1,153 @@
+import time
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+
+from django.db import transaction
+from django.core.management.base import BaseCommand
+from django.utils import timezone
+
+from django.conf import settings
+
+from services.bills.models import BillItem, ReceiptJob, Session
+from services.bills.queue import dequeue_receipt_job
+
+
+def _parse_mock_receipt(job: ReceiptJob) -> list[dict]:
+	path = Path(settings.MEDIA_ROOT) / job.image_path
+	if not path.exists():
+		return []
+
+	if path.suffix.lower() not in {".txt", ".csv", ".md"}:
+		return [
+			{"name": "Burger", "price": Decimal("12.99"), "quantity": 1},
+			{"name": "Fries", "price": Decimal("3.99"), "quantity": 1},
+			{"name": "Cola", "price": Decimal("2.50"), "quantity": 1},
+		]
+
+	items = []
+	content = path.read_bytes().replace(b"\x00", b"")
+	for raw_line in content.decode("utf-8", errors="ignore").splitlines():
+		line = raw_line.strip()
+		if not line:
+			continue
+		parts = line.rsplit(" ", 1)
+		name = parts[0].strip() if parts else ""
+		price_text = parts[1].strip() if len(parts) == 2 else ""
+		if not name:
+			continue
+		try:
+			price = Decimal(price_text)
+		except (InvalidOperation, ValueError):
+			price = Decimal("0.00")
+		items.append({"name": name.title(), "price": price, "quantity": 1})
+
+	if items:
+		return items
+
+	return [
+		{"name": "Burger", "price": Decimal("12.99"), "quantity": 1},
+		{"name": "Fries", "price": Decimal("3.99"), "quantity": 1},
+		{"name": "Cola", "price": Decimal("2.50"), "quantity": 1},
+	]
+
+
+class Command(BaseCommand):
+	help = "Run the receipt processing worker"
+
+	def add_arguments(self, parser):
+		parser.add_argument("--once", action="store_true", help="Process a single queued job and exit")
+		parser.add_argument("--timeout", type=int, default=5, help="Redis BLPOP timeout in seconds")
+
+	def handle(self, *args, **options):
+		process_once = options["once"]
+		timeout = options["timeout"]
+
+		self.stdout.write(self.style.SUCCESS("Receipt worker started"))
+
+		while True:
+			job_id = dequeue_receipt_job(timeout=timeout)
+			if not job_id:
+				if process_once:
+					self.stdout.write("No queued receipt jobs found.")
+					return
+				continue
+
+			try:
+				job = ReceiptJob.objects.select_related("session").get(id=job_id)
+			except ReceiptJob.DoesNotExist:
+				self.stderr.write(f"ReceiptJob {job_id} not found; skipping")
+				if process_once:
+					return
+				continue
+
+			self.stdout.write(
+				f"Processing receipt job {job.id} for session {job.session_id} ({job.source_file_name})"
+			)
+			job.status = ReceiptJob.Status.PROCESSING
+			job.started_at = timezone.now()
+			job.progress_current = 1
+			job.progress_total = 3
+			job.error_message = ""
+			job.save(update_fields=["status", "started_at", "progress_current", "progress_total", "error_message"])
+
+			if job.session.status != Session.Status.PROCESSING:
+				job.session.status = Session.Status.PROCESSING
+				job.session.save(update_fields=["status"])
+
+			try:
+				time.sleep(1)
+
+				with transaction.atomic():
+					job = ReceiptJob.objects.select_for_update().select_related("session").get(id=job.id)
+					if job.status == ReceiptJob.Status.COMPLETED:
+						self.stdout.write(f"Receipt job {job.id} already completed; skipping")
+						if process_once:
+							return
+						continue
+
+					items = _parse_mock_receipt(job)
+					for item_data in items:
+						BillItem.objects.create(
+							session=job.session,
+							name=item_data["name"],
+							price=item_data["price"],
+							quantity=item_data["quantity"],
+						)
+
+					job.progress_current = 2
+					job.progress_total = 3
+					job.save(update_fields=["progress_current", "progress_total"])
+
+				time.sleep(1)
+
+				with transaction.atomic():
+					job = ReceiptJob.objects.select_for_update().select_related("session").get(id=job.id)
+					job.status = ReceiptJob.Status.COMPLETED
+					job.finished_at = timezone.now()
+					job.progress_current = 3
+					job.progress_total = 3
+					job.save(update_fields=["status", "finished_at", "progress_current", "progress_total"])
+
+					if job.session.status != Session.Status.ACTIVE:
+						job.session.status = Session.Status.ACTIVE
+						job.session.save(update_fields=["status"])
+
+				self.stdout.write(
+					self.style.SUCCESS(
+						f"Completed receipt job {job.id} for session {job.session_id} with {job.session.items.count()} items"
+					)
+				)
+			except Exception as exc:
+				job.status = ReceiptJob.Status.FAILED
+				job.finished_at = timezone.now()
+				job.error_message = str(exc)[:1000]
+				job.save(update_fields=["status", "finished_at", "error_message"])
+
+				if job.session.status != Session.Status.ACTIVE:
+					job.session.status = Session.Status.ACTIVE
+					job.session.save(update_fields=["status"])
+
+				self.stderr.write(self.style.ERROR(f"Failed receipt job {job.id}: {exc}"))
+
+			if process_once:
+				return

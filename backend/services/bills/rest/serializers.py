@@ -111,10 +111,14 @@ class ClaimItemRequestSerializer(serializers.Serializer):
 
 class ReceiptUploadSerializer(serializers.Serializer):
     receipt = serializers.FileField()
+    allowed_extensions = {".txt", ".csv", ".md", ".jpg", ".jpeg", ".png", ".heic", ".webp"}
 
     def validate_receipt(self, value):
         if not value.name:
             raise serializers.ValidationError("Uploaded file must have a name.")
+        file_name = value.name.lower()
+        if not any(file_name.endswith(ext) for ext in self.allowed_extensions):
+            raise serializers.ValidationError("Unsupported receipt file type.")
         return value
 
 

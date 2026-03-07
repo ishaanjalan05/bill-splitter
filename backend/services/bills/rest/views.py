@@ -15,6 +15,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from services.bills.models import BillItem, Session, SessionMember, User, ItemClaim, ReceiptJob
+from services.bills.queue import enqueue_receipt_job
 from services.bills.rest.serializers import (
     BillItemCreateSerializer,
     BillItemSerializer,
@@ -182,6 +183,7 @@ class SessionReceiptUploadView(APIView):
             source_file_name=receipt_file.name,
             image_path=relative_path,
         )
+        enqueue_receipt_job(job.id)
 
         return Response(ReceiptJobSerializer(job).data, status=status.HTTP_201_CREATED)
 
