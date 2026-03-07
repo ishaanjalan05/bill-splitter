@@ -23,3 +23,6 @@ Prevents UI inconsistency across multiple clients
 
 ## Tradeoffs
 Using websocket adds an infrastructure dependency and websocket connections are stateful and long-lived, which increases server resource usage compared to pure REST.
+
+## Comments
+Shizhen: Looks good to me. I think websocket can significantly improve the interactive experience.
