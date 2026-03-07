@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from services.bills.models import BillItem, Session, SessionMember, User, ItemClaim
+from services.bills.models import BillItem, Session, SessionMember, User, ItemClaim, ReceiptJob
 
 
 class BasicUserSerializer(serializers.ModelSerializer):
@@ -107,6 +107,33 @@ class ItemClaimSerializer(serializers.ModelSerializer):
 class ClaimItemRequestSerializer(serializers.Serializer):
     username = serializers.CharField(max_length=150)
     version = serializers.IntegerField(min_value=1)
+
+
+class ReceiptUploadSerializer(serializers.Serializer):
+    receipt = serializers.FileField()
+
+    def validate_receipt(self, value):
+        if not value.name:
+            raise serializers.ValidationError("Uploaded file must have a name.")
+        return value
+
+
+class ReceiptJobSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ReceiptJob
+        fields = [
+            "id",
+            "session",
+            "status",
+            "source_file_name",
+            "image_path",
+            "error_message",
+            "progress_current",
+            "progress_total",
+            "created_at",
+            "started_at",
+            "finished_at",
+        ]
 
 
 class BillItemSerializer(serializers.ModelSerializer):
