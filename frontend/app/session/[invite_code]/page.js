@@ -502,6 +502,26 @@ export default function SessionPage() {
     return item.locked_by_display === username || item.lockedByDisplay === username;
   };
 
+
+  const myShare = (() => {
+    if (!session) return null;
+    const items = session.items || [];
+    const taxRate = parseFloat(session.taxRate || session.tax_rate || 0);
+    const tipPercent = parseFloat(session.tipPercent || session.tip_percent || 0);
+
+    const mySubtotal = items.reduce((sum, item) => {
+      const isMine = (item.claims || []).some((c) => c.memberUsername === username);
+      if (!isMine) return sum;
+      const claimCount = item.claims.length || 1;
+      return sum + parseFloat(item.price) / claimCount;
+    }, 0);
+
+    const tax = mySubtotal * (taxRate / 100);
+    const tip = mySubtotal * (tipPercent / 100);
+    return { subtotal: mySubtotal, tax, tip, total: mySubtotal + tax + tip };
+  })();
+
+
   return (
     <main className="mx-auto max-w-5xl p-4">
       <h1 className="text-2xl font-bold">{session?.name || 'Session'}</h1>
@@ -529,6 +549,29 @@ export default function SessionPage() {
         </ul>
       </section>
 
+      {myShare && (
+        <section className="mt-2 grid gap-2 md:grid-cols-4">
+          <h2 className="text-lg font-semibold">Your Share</h2>
+          <div className="mt-2 space-y-1 text-sm">
+            <div className="flex justify-between">
+              <span>Subtotal</span>
+              <span>${myShare.subtotal.toFixed(2)}</span>
+            </div>
+            <div className="flex justify-between text-gray-500">
+              <span>Tax ({parseFloat(session?.taxRate || session?.tax_rate || 0).toFixed(1)}%)</span>
+              <span>${myShare.tax.toFixed(2)}</span>
+            </div>
+            <div className="flex justify-between text-gray-500">
+              <span>Tip ({parseFloat(session?.tipPercent || session?.tip_percent || 0).toFixed(1)}%)</span>
+              <span>${myShare.tip.toFixed(2)}</span>
+            </div>
+            <div className="flex justify-between font-semibold border-t pt-1 mt-1">
+              <span>Total</span>
+              <span>${myShare.total.toFixed(2)}</span>
+            </div>
+          </div>
+        </section>
+      )}
       <section className="mt-6">
         <h2 className="text-lg font-semibold">Add Item</h2>
         <form className="mt-2 grid gap-2 md:grid-cols-4" onSubmit={addItem}>
