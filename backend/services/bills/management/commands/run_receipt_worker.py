@@ -19,6 +19,13 @@ from services.bills.rest.serializers import BillItemSerializer
 RECEIPT_PROGRESS_TOTAL = 4
 
 
+def _sanitize_text(value: object, *, max_length: int | None = None) -> str:
+    text = str(value).replace("\x00", "")
+    if max_length is not None:
+        return text[:max_length]
+    return text
+
+
 def _default_items() -> list[dict]:
     return [
         {"name": "Burger", "price": Decimal("12.99"), "quantity": 1},
@@ -147,10 +154,13 @@ class Command(BaseCommand):
                     items = _parse_receipt(job)
                     created_items: list[BillItem] = []
                     for item_data in items:
+                        clean_name = _sanitize_text(item_data["name"], max_length=255).strip()
+                        if not clean_name:
+                            continue
                         created_items.append(
                             BillItem.objects.create(
                                 session=job.session,
-                                name=item_data["name"],
+                                name=clean_name,
                                 price=item_data["price"],
                                 quantity=item_data["quantity"],
                             )
@@ -189,7 +199,7 @@ class Command(BaseCommand):
             except Exception as exc:
                 job.status = ReceiptJob.Status.FAILED
                 job.finished_at = timezone.now()
-                job.error_message = str(exc)[:1000]
+                job.error_message = _sanitize_text(exc, max_length=1000)
                 if job.progress_total == 0:
                     job.progress_total = RECEIPT_PROGRESS_TOTAL
                 job.save(update_fields=["status", "finished_at", "error_message", "progress_total"])

@@ -71,6 +71,56 @@ async function requestJson(url, options) {
   return payload;
 }
 
+function normalizeWsClaim(claim) {
+  const memberUsername = claim.member_username || claim.memberUsername || '';
+  const memberDisplayName = claim.member_display || claim.memberDisplayName || memberUsername;
+
+  return {
+    id: claim.id,
+    status: claim.status,
+    memberUsername,
+    memberDisplayName,
+  };
+}
+
+function normalizeWsItem(item) {
+  return {
+    ...item,
+    claims: (item.claims || []).map(normalizeWsClaim),
+  };
+}
+
+function upsertReceiptJobInSession(prevSession, job) {
+  if (!prevSession || !job?.id) {
+    return prevSession;
+  }
+
+  const currentJobs = prevSession.receiptJobs || [];
+  const existingIndex = currentJobs.findIndex((receiptJob) => receiptJob.id === job.id);
+
+  let nextJobs;
+  if (existingIndex === -1) {
+    nextJobs = [job, ...currentJobs];
+  } else {
+    nextJobs = [...currentJobs];
+    nextJobs[existingIndex] = {
+      ...nextJobs[existingIndex],
+      ...job,
+    };
+  }
+
+  nextJobs.sort((a, b) => {
+    const aTime = a.createdAt ? Date.parse(a.createdAt) : 0;
+    const bTime = b.createdAt ? Date.parse(b.createdAt) : 0;
+    return bTime - aTime;
+  });
+
+  return {
+    ...prevSession,
+    receiptJobs: nextJobs,
+  };
+}
+
 export default function SessionPage() {
   const params = useParams();
   const searchParams = useSearchParams();
@@ -94,6 +144,7 @@ export default function SessionPage() {
   const [claimingItemId, setClaimingItemId] = useState(null);
   const [wsStatus, setWsStatus] = useState('disconnected');
   const wsRef = useRef(null);
+  const completedReceiptRefetchJobIdRef = useRef(null);
   const [newItemName, setNewItemName] = useState('');
   const [newItemPrice, setNewItemPrice] = useState('');
   const [newItemQuantity, setNewItemQuantity] = useState(1);
@@ -167,22 +218,6 @@ export default function SessionPage() {
   }, [fetchSession]);
 
   useEffect(() => {
-    if (!latestReceiptJob) {
-      return undefined;
-    }
-
-    if (latestReceiptJob.status === 'COMPLETED' || latestReceiptJob.status === 'FAILED') {
-      return undefined;
-    }
-
-    const intervalId = setInterval(() => {
-      fetchSession({ silent: true });
-    }, 2000);
-
-    return () => clearInterval(intervalId);
-  }, [latestReceiptJob, fetchSession]);
-
-  useEffect(() => {
     if (!inviteCode) return;
 
     let reconnectTimer = null;
@@ -205,21 +240,16 @@ export default function SessionPage() {
         }
 
         if (msg.type === 'ITEM_UPDATED') {
+          const updatedItem = normalizeWsItem(msg.item || {});
           setSession((prev) => {
             if (!prev) return prev;
             return {
               ...prev,
               items: prev.items.map((item) =>
-                item.id === msg.item.id
+                item.id === updatedItem.id
                   ? {
                     ...item,
-                    ...msg.item,
-                    claims: (msg.item.claims || []).map((c) => ({
-                      id: c.id,
-                      status: c.status,
-                      memberUsername: c.member_display,
-                      memberDisplayName: c.member_display,
-                    })),
+                    ...updatedItem,
                   }
                   : item
               ),
@@ -227,11 +257,12 @@ export default function SessionPage() {
           });
         }
         if (msg.type === 'ITEM_CREATED') {
+          const createdItem = normalizeWsItem(msg.item || {});
           setSession((prev) => {
             if (!prev) return prev;
-            const exists = prev.items.some((i) => i.id === msg.item.id);
+            const exists = prev.items.some((i) => i.id === createdItem.id);
             if (exists) return prev;
-            return { ...prev, items: [...prev.items, msg.item] };
+            return { ...prev, items: [...prev.items, createdItem] };
           });
         }
         if (msg.type === 'ITEM_DELETED') {
@@ -247,6 +278,16 @@ export default function SessionPage() {
             if (already) return prev;
             return { ...prev, members: [...prev.members, msg.member] };
           });
+        }
+        if (msg.type === 'JOB_QUEUED' || msg.type === 'JOB_PROGRESS' || msg.type === 'JOB_COMPLETED' || msg.type === 'JOB_FAILED') {
+          setSession((prev) => upsertReceiptJobInSession(prev, msg.job));
+
+          if (msg.type === 'JOB_COMPLETED' && msg.job?.id) {
+            if (completedReceiptRefetchJobIdRef.current !== msg.job.id) {
+              completedReceiptRefetchJobIdRef.current = msg.job.id;
+              fetchSession({ silent: true });
+            }
+          }
         }
       };
 

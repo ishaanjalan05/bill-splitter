@@ -11,6 +11,9 @@ class OCRProviderError(RuntimeError):
     pass
 
 
+_MOCK_TEXT_EXTENSIONS = {".txt", ".csv", ".md"}
+
+
 def extract_text(image_path: str | Path) -> str:
     path = Path(image_path)
     provider = settings.OCR_PROVIDER
@@ -26,6 +29,11 @@ def extract_text(image_path: str | Path) -> str:
 def _extract_text_mock(path: Path) -> str:
     if not path.exists():
         raise OCRProviderError(f"OCR source file does not exist: {path}")
+    if path.suffix.lower() not in _MOCK_TEXT_EXTENSIONS:
+        raise OCRProviderError(
+            "OCR_PROVIDER=mock only supports text fixtures (.txt/.csv/.md). "
+            "Set OCR_PROVIDER=tesseract_js for image receipts."
+        )
 
     try:
         return path.read_text(encoding="utf-8", errors="ignore").strip()

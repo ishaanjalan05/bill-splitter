@@ -6,9 +6,10 @@ from unittest.mock import Mock, patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 
 from services.bills.models import BillItem, ReceiptJob, Session, SessionMember, User
+from services.bills.ocr import parse_receipt_text
 
 EXPECTED_JOB_PAYLOAD_KEYS = {
     "id",
@@ -22,6 +23,27 @@ EXPECTED_JOB_PAYLOAD_KEYS = {
     "startedAt",
     "finishedAt",
 }
+
+
+class ReceiptParserTests(SimpleTestCase):
+    def test_filters_summary_and_payment_lines_but_keeps_tax(self):
+        text = """\
+268050194 GG CHICKEN BF 11.99
+~ 268110010 GG SIRLOIN BF 12.99
+NE SUBTOTAL 62.88
+= IL TAX 2.23000 ON $56.39 1.26
+EN TOTAL 64.81
+X3922 CHARGE ~~ 64.81
+"""
+        parsed = parse_receipt_text(text)
+
+        self.assertEqual(len(parsed), 3)
+        self.assertEqual(parsed[0]["name"], "Gg Chicken Bf")
+        self.assertEqual(parsed[0]["price"], Decimal("11.99"))
+        self.assertEqual(parsed[1]["name"], "Gg Sirloin Bf")
+        self.assertEqual(parsed[1]["price"], Decimal("12.99"))
+        self.assertEqual(parsed[2]["name"], "Il Tax 2.23000 On $56.39")
+        self.assertEqual(parsed[2]["price"], Decimal("1.26"))
 
 
 def _group_send_payloads(fake_layer: Mock) -> list[dict]:
@@ -287,3 +309,65 @@ class ReceiptWorkerStatusTests(TestCase):
             self.assertSetEqual(set(failed_job.keys()), EXPECTED_JOB_PAYLOAD_KEYS)
             self.assertEqual(failed_job["status"], ReceiptJob.Status.FAILED)
             self.assertTrue(failed_job["errorMessage"])
+
+    def test_worker_sanitizes_nul_bytes_in_ocr_output(self):
+        leader = User.objects.create(username="worker_nul", display_name="Worker NUL")
+        session = Session.objects.create(name="Worker NUL", invite_code="WORKNUL1", leader=leader)
+
+        with tempfile.TemporaryDirectory() as media_root:
+            receipts_dir = Path(media_root) / "receipts"
+            receipts_dir.mkdir(parents=True, exist_ok=True)
+            (receipts_dir / "nul.txt").write_bytes(b"pizza\x00 10.00\nfries 3.50\n")
+
+            job = ReceiptJob.objects.create(
+                session=session,
+                status=ReceiptJob.Status.QUEUED,
+                source_file_name="nul.txt",
+                image_path="receipts/nul.txt",
+                progress_current=0,
+                progress_total=4,
+            )
+
+            fake_layer = Mock()
+            with self.settings(MEDIA_ROOT=media_root, OCR_PROVIDER="mock"):
+                with patch("services.bills.management.commands.run_receipt_worker.get_channel_layer", return_value=fake_layer):
+                    with patch("services.bills.management.commands.run_receipt_worker.async_to_sync", lambda fn: fn):
+                        with patch("services.bills.management.commands.run_receipt_worker.dequeue_receipt_job", return_value=str(job.id)):
+                            with patch("services.bills.management.commands.run_receipt_worker.time.sleep", return_value=None):
+                                call_command("run_receipt_worker", once=True, timeout=1)
+
+            job.refresh_from_db()
+            self.assertEqual(job.status, ReceiptJob.Status.COMPLETED)
+
+            names = list(BillItem.objects.filter(session=session).order_by("created_at").values_list("name", flat=True))
+            self.assertEqual(names, ["Pizza", "Fries"])
+
+    def test_worker_mock_provider_rejects_image_files(self):
+        leader = User.objects.create(username="worker_mock_img", display_name="Worker Mock Img")
+        session = Session.objects.create(name="Worker Mock Img", invite_code="WORKIMG1", leader=leader)
+
+        with tempfile.TemporaryDirectory() as media_root:
+            receipts_dir = Path(media_root) / "receipts"
+            receipts_dir.mkdir(parents=True, exist_ok=True)
+            (receipts_dir / "image.jpg").write_bytes(b"\xff\xd8\xff\xe0\x00\x10JFIF")
+
+            job = ReceiptJob.objects.create(
+                session=session,
+                status=ReceiptJob.Status.QUEUED,
+                source_file_name="image.jpg",
+                image_path="receipts/image.jpg",
+                progress_current=0,
+                progress_total=4,
+            )
+
+            fake_layer = Mock()
+            with self.settings(MEDIA_ROOT=media_root, OCR_PROVIDER="mock"):
+                with patch("services.bills.management.commands.run_receipt_worker.get_channel_layer", return_value=fake_layer):
+                    with patch("services.bills.management.commands.run_receipt_worker.async_to_sync", lambda fn: fn):
+                        with patch("services.bills.management.commands.run_receipt_worker.dequeue_receipt_job", return_value=str(job.id)):
+                            with patch("services.bills.management.commands.run_receipt_worker.time.sleep", return_value=None):
+                                call_command("run_receipt_worker", once=True, timeout=1)
+
+            job.refresh_from_db()
+            self.assertEqual(job.status, ReceiptJob.Status.FAILED)
+            self.assertIn("OCR_PROVIDER=mock only supports text fixtures", job.error_message)
