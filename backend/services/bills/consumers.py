@@ -48,3 +48,9 @@ class BillConsumer(AsyncWebsocketConsumer):
             "type": "MEMBER_JOINED",
             "member": event["member"],
         }))
+
+    async def receipt_job_event(self, event):
+        await self.send(text_data=json.dumps({
+            "type": event["event_type"],
+            "job": event["job"],
+        }))

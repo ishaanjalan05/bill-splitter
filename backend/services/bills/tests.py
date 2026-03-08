@@ -1,7 +1,11 @@
 import json
+import tempfile
 from decimal import Decimal
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import call_command
 from django.test import TestCase
 
 from services.bills.models import BillItem, ReceiptJob, Session, SessionMember, User
@@ -73,7 +77,7 @@ class GraphQLSessionQueryTests(TestCase):
             source_file_name="receipt.jpg",
             image_path="receipts/receipt.jpg",
             progress_current=0,
-            progress_total=3,
+            progress_total=4,
         )
 
         query = """
@@ -103,33 +107,124 @@ class GraphQLSessionQueryTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(result["receiptJobs"]), 1)
         self.assertEqual(result["receiptJobs"][0]["status"], ReceiptJob.Status.QUEUED)
+        self.assertEqual(result["receiptJobs"][0]["progressTotal"], 4)
 
 
 class ReceiptUploadTests(TestCase):
-  def test_upload_receipt_creates_queued_job(self):
-    leader = User.objects.create(username="leader", display_name="Leader")
-    session = Session.objects.create(
-      name="Dinner",
-      invite_code="UPLD1234",
-      leader=leader,
-    )
-
-    response = self.client.post(
-      f"/api/sessions/{session.id}/upload-receipt/",
-      data={
-        "receipt": SimpleUploadedFile(
-          "receipt.txt",
-          b"burger 12.99\nfries 3.99",
-          content_type="text/plain",
+    def test_upload_receipt_creates_queued_job_and_broadcasts_event(self):
+        leader = User.objects.create(username="leader", display_name="Leader")
+        session = Session.objects.create(
+            name="Dinner",
+            invite_code="UPLD1234",
+            leader=leader,
         )
-      },
-    )
 
-    self.assertEqual(response.status_code, 201)
-    payload = response.json()
-    job = ReceiptJob.objects.get(id=payload["id"])
+        fake_layer = Mock()
+        with patch("services.bills.rest.views._channel_layer", fake_layer):
+            with patch("services.bills.rest.views.async_to_sync", lambda fn: fn):
+                with patch("services.bills.rest.views.enqueue_receipt_job", return_value=1):
+                    response = self.client.post(
+                        f"/api/sessions/{session.id}/upload-receipt/",
+                        data={
+                            "receipt": SimpleUploadedFile(
+                                "receipt.txt",
+                                b"burger 12.99\nfries 3.99",
+                                content_type="text/plain",
+                            )
+                        },
+                    )
 
-    self.assertEqual(job.session_id, session.id)
-    self.assertEqual(job.status, ReceiptJob.Status.QUEUED)
-    self.assertEqual(job.source_file_name, "receipt.txt")
-    self.assertTrue(job.image_path.startswith("receipts/"))
+        self.assertEqual(response.status_code, 201)
+        payload = response.json()
+        job = ReceiptJob.objects.get(id=payload["id"])
+
+        self.assertEqual(job.session_id, session.id)
+        self.assertEqual(job.status, ReceiptJob.Status.QUEUED)
+        self.assertEqual(job.progress_current, 0)
+        self.assertEqual(job.progress_total, 4)
+        self.assertEqual(job.source_file_name, "receipt.txt")
+        self.assertTrue(job.image_path.startswith("receipts/"))
+
+        fake_layer.group_send.assert_called_once()
+        call_payload = fake_layer.group_send.call_args.args[1]
+        self.assertEqual(call_payload["type"], "receipt_job_event")
+        self.assertEqual(call_payload["event_type"], "JOB_QUEUED")
+        self.assertEqual(call_payload["job"]["status"], ReceiptJob.Status.QUEUED)
+        self.assertEqual(call_payload["job"]["progressTotal"], 4)
+
+
+class ReceiptWorkerStatusTests(TestCase):
+    def test_worker_marks_job_completed_and_broadcasts_progress(self):
+        leader = User.objects.create(username="worker_leader", display_name="Worker Leader")
+        session = Session.objects.create(name="Worker Success", invite_code="WORK1234", leader=leader)
+
+        with tempfile.TemporaryDirectory() as media_root:
+            receipts_dir = Path(media_root) / "receipts"
+            receipts_dir.mkdir(parents=True, exist_ok=True)
+            (receipts_dir / "ok.txt").write_text("burger 12.99\n2x fries 3.99\n", encoding="utf-8")
+
+            job = ReceiptJob.objects.create(
+                session=session,
+                status=ReceiptJob.Status.QUEUED,
+                source_file_name="ok.txt",
+                image_path="receipts/ok.txt",
+                progress_current=0,
+                progress_total=4,
+            )
+
+            fake_layer = Mock()
+            with self.settings(MEDIA_ROOT=media_root, OCR_PROVIDER="mock"):
+                with patch("services.bills.management.commands.run_receipt_worker.get_channel_layer", return_value=fake_layer):
+                    with patch("services.bills.management.commands.run_receipt_worker.async_to_sync", lambda fn: fn):
+                        with patch("services.bills.management.commands.run_receipt_worker.dequeue_receipt_job", return_value=str(job.id)):
+                            with patch("services.bills.management.commands.run_receipt_worker.time.sleep", return_value=None):
+                                call_command("run_receipt_worker", once=True, timeout=1)
+
+            job.refresh_from_db()
+            session.refresh_from_db()
+
+            self.assertEqual(job.status, ReceiptJob.Status.COMPLETED)
+            self.assertEqual(job.progress_current, 4)
+            self.assertEqual(job.progress_total, 4)
+            self.assertIsNotNone(job.started_at)
+            self.assertIsNotNone(job.finished_at)
+            self.assertEqual(session.status, Session.Status.ACTIVE)
+            self.assertEqual(BillItem.objects.filter(session=session).count(), 2)
+
+            event_types = [args[1]["event_type"] for args, _kwargs in fake_layer.group_send.call_args_list]
+            self.assertEqual(event_types, ["JOB_PROGRESS", "JOB_PROGRESS", "JOB_PROGRESS", "JOB_COMPLETED"])
+
+    def test_worker_marks_job_failed_and_broadcasts_failed_event(self):
+        leader = User.objects.create(username="worker_fail", display_name="Worker Fail")
+        session = Session.objects.create(name="Worker Failure", invite_code="WORKFAIL", leader=leader)
+
+        with tempfile.TemporaryDirectory() as media_root:
+            job = ReceiptJob.objects.create(
+                session=session,
+                status=ReceiptJob.Status.QUEUED,
+                source_file_name="missing.txt",
+                image_path="receipts/missing.txt",
+                progress_current=0,
+                progress_total=4,
+            )
+
+            fake_layer = Mock()
+            with self.settings(MEDIA_ROOT=media_root, OCR_PROVIDER="mock"):
+                with patch("services.bills.management.commands.run_receipt_worker.get_channel_layer", return_value=fake_layer):
+                    with patch("services.bills.management.commands.run_receipt_worker.async_to_sync", lambda fn: fn):
+                        with patch("services.bills.management.commands.run_receipt_worker.dequeue_receipt_job", return_value=str(job.id)):
+                            with patch("services.bills.management.commands.run_receipt_worker.time.sleep", return_value=None):
+                                call_command("run_receipt_worker", once=True, timeout=1)
+
+            job.refresh_from_db()
+            session.refresh_from_db()
+
+            self.assertEqual(job.status, ReceiptJob.Status.FAILED)
+            self.assertEqual(job.progress_total, 4)
+            self.assertIsNotNone(job.started_at)
+            self.assertIsNotNone(job.finished_at)
+            self.assertIn("does not exist", job.error_message)
+            self.assertEqual(session.status, Session.Status.ACTIVE)
+
+            event_types = [args[1]["event_type"] for args, _kwargs in fake_layer.group_send.call_args_list]
+            self.assertEqual(event_types[-1], "JOB_FAILED")

@@ -138,3 +138,8 @@ CHANNEL_LAYERS = {
 CORS_ALLOW_ALL_ORIGINS = DEBUG
 
 AUTO_START_RECEIPT_WORKER = os.getenv("AUTO_START_RECEIPT_WORKER", "false").lower() == "true"
+
+OCR_PROVIDER = os.getenv("OCR_PROVIDER", "mock").strip().lower()
+OCR_TIMEOUT_SECONDS = int(os.getenv("OCR_TIMEOUT_SECONDS", "60"))
+OCR_NODE_BINARY = os.getenv("OCR_NODE_BINARY", "node").strip()
+OCR_TESSERACT_LANG = os.getenv("OCR_TESSERACT_LANG", "eng").strip()
