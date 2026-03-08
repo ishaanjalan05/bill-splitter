@@ -50,4 +50,7 @@ Allows users to search up items for claiming via the fuzzy item lookup.
 
 Threshold tuning is still required as dataset grows.
 
-This RFC keeps fuzzy behavior scoped to claim lookup; it does not redesign claiming UI or replace explicit item-level claim actions.
+Scope is intentionally limited to manual add flow; OCR import deduping is out of scope for this change.
+
+## Comments
+LGTM
