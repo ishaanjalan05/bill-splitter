@@ -2,6 +2,7 @@ import secrets
 import string
 import json
 import os
+from decimal import Decimal
 
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
@@ -14,6 +15,7 @@ from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from services.bills.fuzzy import find_best_match
 from services.bills.models import BillItem, Session, SessionMember, User, ItemClaim, ReceiptJob
 from services.bills.queue import enqueue_receipt_job
 from services.bills.rest.serializers import (
@@ -112,6 +114,10 @@ def _broadcast_receipt_job(invite_code: str, job: ReceiptJob, event_type: str) -
     )
 
 
+def _is_reasonable_price_match(price_a: Decimal, price_b: Decimal, max_delta: Decimal = Decimal("0.50")) -> bool:
+    return abs(price_a - price_b) <= max_delta
+
+
 class SessionCreateView(APIView):
     def post(self, request):
         serializer = SessionCreateSerializer(data=request.data)
@@ -189,9 +195,32 @@ class SessionItemsCreateView(APIView):
         session = get_object_or_404(Session, id=session_id)
         serializer = BillItemCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        validated_data = serializer.validated_data
+
+        matched_item, score = find_best_match(
+            validated_data["name"],
+            session.items.all(),
+        )
+        if matched_item and _is_reasonable_price_match(validated_data["price"], matched_item.price):
+            with transaction.atomic():
+                item = BillItem.objects.select_for_update().get(id=matched_item.id)
+                BillItem.objects.filter(id=item.id).update(
+                    quantity=models.F("quantity") + validated_data["quantity"],
+                    version=models.F("version") + 1,
+                )
+                item.refresh_from_db()
+
+            _broadcast_item(session.invite_code, item)
+            payload = BillItemSerializer(item).data
+            payload["merged"] = True
+            payload["match_score"] = round(score, 3)
+            return Response(payload, status=status.HTTP_200_OK)
+
         item = serializer.save(session=session)
         _broadcast_item_created(session.invite_code, item)
-        return Response(BillItemSerializer(item).data, status=status.HTTP_201_CREATED)
+        payload = BillItemSerializer(item).data
+        payload["merged"] = False
+        return Response(payload, status=status.HTTP_201_CREATED)
 
 
 class SessionReceiptUploadView(APIView):
