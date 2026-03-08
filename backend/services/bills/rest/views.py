@@ -32,6 +32,7 @@ from services.bills.rest.serializers import (
 
 _channel_layer = get_channel_layer()
 _receipt_storage = FileSystemStorage(location=os.path.join(settings.MEDIA_ROOT, "receipts"))
+RECEIPT_PROGRESS_TOTAL = 4
 
 
 def _generate_invite_code(length: int = 8) -> str:
@@ -81,6 +82,31 @@ def _broadcast_item_deleted(invite_code: str, item_id) -> None:
         {
             "type": "item_deleted",
             "item_id": str(item_id),
+        },
+    )
+
+
+def _receipt_job_payload(job: ReceiptJob) -> dict:
+    return {
+        "id": str(job.id),
+        "sessionId": str(job.session_id),
+        "status": job.status,
+        "sourceFileName": job.source_file_name,
+        "errorMessage": job.error_message,
+        "progressCurrent": job.progress_current,
+        "progressTotal": job.progress_total,
+        "startedAt": job.started_at.isoformat() if job.started_at else None,
+        "finishedAt": job.finished_at.isoformat() if job.finished_at else None,
+    }
+
+
+def _broadcast_receipt_job(invite_code: str, job: ReceiptJob, event_type: str) -> None:
+    async_to_sync(_channel_layer.group_send)(
+        f"bill_{invite_code.upper()}",
+        {
+            "type": "receipt_job_event",
+            "event_type": event_type,
+            "job": _receipt_job_payload(job),
         },
     )
 
@@ -182,8 +208,11 @@ class SessionReceiptUploadView(APIView):
             status=ReceiptJob.Status.QUEUED,
             source_file_name=receipt_file.name,
             image_path=relative_path,
+            progress_current=0,
+            progress_total=RECEIPT_PROGRESS_TOTAL,
         )
         enqueue_receipt_job(job.id)
+        _broadcast_receipt_job(session.invite_code, job, "JOB_QUEUED")
 
         return Response(ReceiptJobSerializer(job).data, status=status.HTTP_201_CREATED)
 

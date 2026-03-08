@@ -2,6 +2,8 @@ import time
 from decimal import Decimal
 from pathlib import Path
 
+from asgiref.sync import async_to_sync
+from channels.layers import get_channel_layer
 from django.core.management.base import BaseCommand
 from django.db import transaction
 from django.utils import timezone
@@ -11,6 +13,8 @@ from django.conf import settings
 from services.bills.models import BillItem, ReceiptJob, Session
 from services.bills.ocr import extract_text, parse_receipt_text
 from services.bills.queue import dequeue_receipt_job
+
+RECEIPT_PROGRESS_TOTAL = 4
 
 
 def _default_items() -> list[dict]:
@@ -26,6 +30,36 @@ def _parse_receipt(job: ReceiptJob) -> list[dict]:
     text = extract_text(path)
     items = parse_receipt_text(text)
     return items or _default_items()
+
+
+def _job_payload(job: ReceiptJob) -> dict:
+    return {
+        "id": str(job.id),
+        "sessionId": str(job.session_id),
+        "status": job.status,
+        "sourceFileName": job.source_file_name,
+        "errorMessage": job.error_message,
+        "progressCurrent": job.progress_current,
+        "progressTotal": job.progress_total,
+        "startedAt": job.started_at.isoformat() if job.started_at else None,
+        "finishedAt": job.finished_at.isoformat() if job.finished_at else None,
+    }
+
+
+def _broadcast_job_event(job: ReceiptJob, event_type: str) -> None:
+    channel_layer = get_channel_layer()
+    if channel_layer is None:
+        return
+
+    group_name = f"bill_{job.session.invite_code.upper()}"
+    async_to_sync(channel_layer.group_send)(
+        group_name,
+        {
+            "type": "receipt_job_event",
+            "event_type": event_type,
+            "job": _job_payload(job),
+        },
+    )
 
 
 class Command(BaseCommand):
@@ -63,9 +97,10 @@ class Command(BaseCommand):
             job.status = ReceiptJob.Status.PROCESSING
             job.started_at = timezone.now()
             job.progress_current = 1
-            job.progress_total = 3
+            job.progress_total = RECEIPT_PROGRESS_TOTAL
             job.error_message = ""
             job.save(update_fields=["status", "started_at", "progress_current", "progress_total", "error_message"])
+            _broadcast_job_event(job, "JOB_PROGRESS")
 
             if job.session.status != Session.Status.PROCESSING:
                 job.session.status = Session.Status.PROCESSING
@@ -73,6 +108,10 @@ class Command(BaseCommand):
 
             try:
                 time.sleep(1)
+                job.progress_current = 2
+                job.progress_total = RECEIPT_PROGRESS_TOTAL
+                job.save(update_fields=["progress_current", "progress_total"])
+                _broadcast_job_event(job, "JOB_PROGRESS")
 
                 with transaction.atomic():
                     job = ReceiptJob.objects.select_for_update().select_related("session").get(id=job.id)
@@ -91,9 +130,10 @@ class Command(BaseCommand):
                             quantity=item_data["quantity"],
                         )
 
-                    job.progress_current = 2
-                    job.progress_total = 3
+                    job.progress_current = 3
+                    job.progress_total = RECEIPT_PROGRESS_TOTAL
                     job.save(update_fields=["progress_current", "progress_total"])
+                    _broadcast_job_event(job, "JOB_PROGRESS")
 
                 time.sleep(1)
 
@@ -101,9 +141,10 @@ class Command(BaseCommand):
                     job = ReceiptJob.objects.select_for_update().select_related("session").get(id=job.id)
                     job.status = ReceiptJob.Status.COMPLETED
                     job.finished_at = timezone.now()
-                    job.progress_current = 3
-                    job.progress_total = 3
+                    job.progress_current = RECEIPT_PROGRESS_TOTAL
+                    job.progress_total = RECEIPT_PROGRESS_TOTAL
                     job.save(update_fields=["status", "finished_at", "progress_current", "progress_total"])
+                    _broadcast_job_event(job, "JOB_COMPLETED")
 
                     if job.session.status != Session.Status.ACTIVE:
                         job.session.status = Session.Status.ACTIVE
@@ -118,7 +159,10 @@ class Command(BaseCommand):
                 job.status = ReceiptJob.Status.FAILED
                 job.finished_at = timezone.now()
                 job.error_message = str(exc)[:1000]
-                job.save(update_fields=["status", "finished_at", "error_message"])
+                if job.progress_total == 0:
+                    job.progress_total = RECEIPT_PROGRESS_TOTAL
+                job.save(update_fields=["status", "finished_at", "error_message", "progress_total"])
+                _broadcast_job_event(job, "JOB_FAILED")
 
                 if job.session.status != Session.Status.ACTIVE:
                     job.session.status = Session.Status.ACTIVE
