@@ -142,6 +142,8 @@ export default function SessionPage() {
   const [error, setError] = useState('');
 
   const [claimingItemId, setClaimingItemId] = useState(null);
+  const [claimQuery, setClaimQuery] = useState('');
+  const [claimingByQuery, setClaimingByQuery] = useState(false);
   const [wsStatus, setWsStatus] = useState('disconnected');
   const wsRef = useRef(null);
   const completedReceiptRefetchJobIdRef = useRef(null);
@@ -329,6 +331,30 @@ export default function SessionPage() {
       await fetchSession();
     } finally {
       setClaimingItemId(null);
+    }
+  };
+
+  const claimByQuery = async (event) => {
+    event.preventDefault();
+    if (!session?.id || !claimQuery.trim()) {
+      return;
+    }
+
+    setClaimingByQuery(true);
+    setError('');
+    try {
+      await requestJson(`${API_BASE}/api/sessions/${session.id}/claim-by-query/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, query: claimQuery.trim() }),
+      });
+      setClaimQuery('');
+      await fetchSession();
+    } catch (claimError) {
+      setError(claimError.message);
+      await fetchSession();
+    } finally {
+      setClaimingByQuery(false);
     }
   };
 
@@ -602,6 +628,21 @@ export default function SessionPage() {
 
       <section className="mt-6">
         <h2 className="text-lg font-semibold">Bill Items</h2>
+        <form className="mt-2 flex flex-col gap-2 md:flex-row md:items-center" onSubmit={claimByQuery}>
+          <input
+            className="rounded border px-2 py-1 text-sm md:max-w-sm"
+            placeholder="Quick claim by item name (e.g. Coke)"
+            value={claimQuery}
+            onChange={(event) => setClaimQuery(event.target.value)}
+          />
+          <button
+            type="submit"
+            className="rounded border px-3 py-1"
+            disabled={claimingByQuery || !claimQuery.trim()}
+          >
+            {claimingByQuery ? 'Claiming...' : 'Claim by Query'}
+          </button>
+        </form>
         <div className="mt-2 overflow-x-auto">
           <table className="w-full border-collapse text-sm">
             <thead>

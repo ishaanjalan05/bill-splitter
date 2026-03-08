@@ -4,6 +4,7 @@ from difflib import SequenceMatcher
 
 _NAME_NORMALIZER = re.compile(r"[^a-z0-9\s]+")
 _CANONICAL_NAME_MAP = {
+    "cola": "coca cola",
     "coke": "coca cola",
     "coca cola": "coca cola",
     "coca cola classic": "coca cola",
