@@ -205,6 +205,73 @@ class ReceiptUploadTests(TestCase):
         self.assertIsNone(call_payload["job"]["finishedAt"])
 
 
+class ManualItemFuzzyMergeTests(TestCase):
+    def setUp(self):
+        self.leader = User.objects.create(username="merge_leader", display_name="Merge Leader")
+        self.session = Session.objects.create(
+            name="Merge Session",
+            invite_code="MERGE123",
+            leader=self.leader,
+        )
+        self.url = f"/api/sessions/{self.session.id}/items/"
+
+    def test_merges_coke_into_coca_cola(self):
+        existing = BillItem.objects.create(
+            session=self.session,
+            name="Coca-Cola",
+            price=Decimal("2.50"),
+            quantity=1,
+        )
+
+        response = self.client.post(
+            self.url,
+            data={"name": "Coke", "price": "2.50", "quantity": 1},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(BillItem.objects.filter(session=self.session).count(), 1)
+        existing.refresh_from_db()
+        self.assertEqual(existing.quantity, 2)
+
+        payload = response.json()
+        self.assertTrue(payload["merged"])
+        self.assertEqual(payload["id"], str(existing.id))
+
+    def test_does_not_merge_unrelated_names(self):
+        BillItem.objects.create(
+            session=self.session,
+            name="Coca-Cola",
+            price=Decimal("2.50"),
+            quantity=1,
+        )
+
+        response = self.client.post(
+            self.url,
+            data={"name": "Burger", "price": "2.50", "quantity": 1},
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(BillItem.objects.filter(session=self.session).count(), 2)
+        self.assertFalse(response.json()["merged"])
+
+    def test_does_not_merge_when_price_difference_is_too_large(self):
+        BillItem.objects.create(
+            session=self.session,
+            name="Coca-Cola",
+            price=Decimal("2.50"),
+            quantity=1,
+        )
+
+        response = self.client.post(
+            self.url,
+            data={"name": "Coke", "price": "9.50", "quantity": 1},
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(BillItem.objects.filter(session=self.session).count(), 2)
+        self.assertFalse(response.json()["merged"])
+
+
 class ReceiptWorkerStatusTests(TestCase):
     def test_worker_marks_job_completed_and_broadcasts_progress(self):
         leader = User.objects.create(username="worker_leader", display_name="Worker Leader")
