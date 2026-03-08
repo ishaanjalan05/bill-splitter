@@ -40,3 +40,5 @@ Frontend can react immediately to receipt job lifecycle updates without polling-
 Using `tesseract.js` means we now need Node setup in addition to Python, so the local setup is a bit heavier.
 OCR output can still be messy on some receipts, so imported item names/prices may need manual cleanup.
 
+## Comments
+LGTM
