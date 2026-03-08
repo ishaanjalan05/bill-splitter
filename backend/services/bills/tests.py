@@ -8,7 +8,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.test import SimpleTestCase, TestCase
 
-from services.bills.models import BillItem, ReceiptJob, Session, SessionMember, User
+from services.bills.models import BillItem, ItemClaim, ReceiptJob, Session, SessionMember, User
 from services.bills.ocr import parse_receipt_text
 
 EXPECTED_JOB_PAYLOAD_KEYS = {
@@ -270,6 +270,96 @@ class ManualItemFuzzyMergeTests(TestCase):
         self.assertEqual(response.status_code, 201)
         self.assertEqual(BillItem.objects.filter(session=self.session).count(), 2)
         self.assertFalse(response.json()["merged"])
+
+
+class ClaimByQueryTests(TestCase):
+    def setUp(self):
+        self.leader = User.objects.create(username="claim_leader", display_name="Claim Leader")
+        self.alice = User.objects.create(username="alice_claim", display_name="Alice Claim")
+        self.bob = User.objects.create(username="bob_claim", display_name="Bob Claim")
+
+        self.session = Session.objects.create(
+            name="Claim Session",
+            invite_code="CLAIM123",
+            leader=self.leader,
+        )
+        self.alice_member = SessionMember.objects.create(session=self.session, user=self.alice, role=SessionMember.Role.MEMBER)
+        self.bob_member = SessionMember.objects.create(session=self.session, user=self.bob, role=SessionMember.Role.MEMBER)
+        self.url = f"/api/sessions/{self.session.id}/claim-by-query/"
+
+    def _post_claim_by_query(self, payload: dict):
+        fake_layer = Mock()
+        with patch("services.bills.rest.views._channel_layer", fake_layer):
+            with patch("services.bills.rest.views.async_to_sync", lambda fn: fn):
+                return self.client.post(
+                    self.url,
+                    data=payload,
+                    content_type="application/json",
+                )
+
+    def test_claim_by_query_fuzzy_matches_and_claims_item(self):
+        item = BillItem.objects.create(
+            session=self.session,
+            name="Coca-Cola",
+            price=Decimal("2.50"),
+            quantity=1,
+        )
+
+        response = self._post_claim_by_query({"username": self.alice.username, "query": "coke"})
+
+        self.assertEqual(response.status_code, 201)
+        payload = response.json()
+        self.assertEqual(payload["matched_item_id"], str(item.id))
+        self.assertEqual(payload["matched_item_name"], "Coca-Cola")
+        self.assertGreaterEqual(payload["match_score"], 0.82)
+
+        self.assertTrue(
+            ItemClaim.objects.filter(item=item, member=self.alice_member, status=ItemClaim.Status.ACCEPTED).exists()
+        )
+
+    def test_claim_by_query_matches_cola_synonym(self):
+        item = BillItem.objects.create(
+            session=self.session,
+            name="Coca-Cola",
+            price=Decimal("2.50"),
+            quantity=1,
+        )
+
+        response = self._post_claim_by_query({"username": self.alice.username, "query": "cola"})
+
+        self.assertEqual(response.status_code, 201)
+        payload = response.json()
+        self.assertEqual(payload["matched_item_id"], str(item.id))
+        self.assertEqual(payload["matched_item_name"], "Coca-Cola")
+        self.assertGreaterEqual(payload["match_score"], 0.82)
+
+    def test_claim_by_query_returns_404_when_no_match(self):
+        BillItem.objects.create(
+            session=self.session,
+            name="French Fries",
+            price=Decimal("3.99"),
+            quantity=1,
+        )
+
+        response = self._post_claim_by_query({"username": self.alice.username, "query": "sushi"})
+
+        self.assertEqual(response.status_code, 404)
+        self.assertIn("No bill item closely matches", response.json()["detail"])
+
+    def test_claim_by_query_keeps_existing_claim_capacity_protection(self):
+        item = BillItem.objects.create(
+            session=self.session,
+            name="Coca-Cola",
+            price=Decimal("2.50"),
+            quantity=1,
+            locked_by=self.bob_member,
+        )
+        ItemClaim.objects.create(item=item, member=self.bob_member, status=ItemClaim.Status.ACCEPTED)
+
+        response = self._post_claim_by_query({"username": self.alice.username, "query": "coke"})
+
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("fully claimed", response.json()["detail"])
 
 
 class ReceiptWorkerStatusTests(TestCase):

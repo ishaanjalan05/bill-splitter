@@ -109,6 +109,17 @@ class ClaimItemRequestSerializer(serializers.Serializer):
     version = serializers.IntegerField(min_value=1)
 
 
+class ClaimByQueryRequestSerializer(serializers.Serializer):
+    username = serializers.CharField(max_length=150)
+    query = serializers.CharField(max_length=255)
+
+    def validate_query(self, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise serializers.ValidationError("query is required.")
+        return cleaned
+
+
 class ReceiptUploadSerializer(serializers.Serializer):
     receipt = serializers.FileField()
     allowed_extensions = {".txt", ".csv", ".md", ".jpg", ".jpeg", ".png", ".heic", ".webp"}

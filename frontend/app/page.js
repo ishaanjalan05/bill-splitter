@@ -126,7 +126,7 @@ export default function HomePage() {
 
   return (
     <main className="mx-auto max-w-xl p-4">
-      <h1 className="mb-4 text-2xl font-bold">Milestone 1 Basic CRUD</h1>
+      <h1 className="mb-4 text-2xl font-bold">RecieptSplit</h1>
 
       <section className="mb-6">
         <h2 className="mb-2 text-lg font-semibold">Create Session</h2>

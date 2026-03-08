@@ -22,6 +22,7 @@ from services.bills.rest.serializers import (
     BillItemCreateSerializer,
     BillItemSerializer,
     BillItemUpdateSerializer,
+    ClaimByQueryRequestSerializer,
     ReceiptJobSerializer,
     ReceiptUploadSerializer,
     SessionCreateSerializer,
@@ -116,6 +117,52 @@ def _broadcast_receipt_job(invite_code: str, job: ReceiptJob, event_type: str) -
 
 def _is_reasonable_price_match(price_a: Decimal, price_b: Decimal, max_delta: Decimal = Decimal("0.50")) -> bool:
     return abs(price_a - price_b) <= max_delta
+
+
+def _claim_item_for_user(item_id, user, expected_version: int | None):
+    try:
+        with transaction.atomic():
+            item = BillItem.objects.select_for_update().get(id=item_id)
+            member = get_object_or_404(SessionMember, session=item.session, user=user)
+            if expected_version is not None and item.version != expected_version:
+                return Response(
+                    {
+                        "detail": "Item was updated by another user. Please refresh.",
+                        "item": BillItemSerializer(item).data,
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+            current_claim_count = ItemClaim.objects.filter(item=item).count()
+            already_claimed_by_me = ItemClaim.objects.filter(item=item, member=member).exists()
+
+            if not already_claimed_by_me and current_claim_count >= item.quantity:
+                return Response(
+                    {
+                        "detail": f"This item has already been fully claimed ({item.quantity}/{item.quantity}).",
+                        "item": BillItemSerializer(item).data,
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+            claim, created = ItemClaim.objects.get_or_create(
+                item=item,
+                member=member,
+                defaults={"status": ItemClaim.Status.ACCEPTED},
+            )
+
+            if not created:
+                return Response(ItemClaimSerializer(claim).data, status=status.HTTP_200_OK)
+            if item.locked_by is None:
+                item.locked_by = member
+                item.locked_at = timezone.now()
+            item.version += 1
+            item.save(update_fields=["locked_by", "locked_at", "version"])
+    except BillItem.DoesNotExist:
+        return Response({"detail": "Item not found."}, status=status.HTTP_404_NOT_FOUND)
+
+    item.refresh_from_db()
+    _broadcast_item(item.session.invite_code, item)
+
+    return Response(ItemClaimSerializer(claim).data, status=status.HTTP_201_CREATED)
 
 
 class SessionCreateView(APIView):
@@ -288,55 +335,33 @@ class ClaimItemView(APIView):
         data = serializer.validated_data
 
         user = get_object_or_404(User, username=data["username"])
+        return _claim_item_for_user(item_id=item_id, user=user, expected_version=data["version"])
 
-        try:
-            with transaction.atomic():
-                # Lock the row
-                item = (
-                    BillItem.objects.select_for_update().get(id=item_id)
-                )
-                member = get_object_or_404(SessionMember, session=item.session, user=user)
-                if item.version != data["version"]:
-                    return Response(
-                        {
-                            "detail": "Item was updated by another user. Please refresh.",
-                            "item": BillItemSerializer(item).data,
-                        },
-                        status=status.HTTP_409_CONFLICT,
-                    )
-                current_claim_count = ItemClaim.objects.filter(item=item).count()
-                already_claimed_by_me = ItemClaim.objects.filter(item=item, member=member).exists()
 
-                if not already_claimed_by_me and current_claim_count >= item.quantity:
-                    return Response(
-                        {
-                            "detail": f"This item has already been fully claimed ({item.quantity}/{item.quantity}).",
-                            "item": BillItemSerializer(item).data,
-                        },
-                        status=status.HTTP_409_CONFLICT,
-                    )
-                claim, created = ItemClaim.objects.get_or_create(
-                    item=item,
-                    member=member,
-                    defaults={"status": ItemClaim.Status.ACCEPTED},
-                )
+class SessionClaimByQueryView(APIView):
+    def post(self, request, session_id):
+        session = get_object_or_404(Session, id=session_id)
+        serializer = ClaimByQueryRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
 
-                if not created:
-                    # Member already claimed this item
-                    return Response(ItemClaimSerializer(claim).data, status=status.HTTP_200_OK)
-                if item.locked_by is None:
-                    item.locked_by = member
-                    item.locked_at = timezone.now()
-                item.version += 1
-                item.save(update_fields=["locked_by", "locked_at", "version"])
+        user = get_object_or_404(User, username=data["username"])
+        matched_item, score = find_best_match(data["query"], session.items.all())
+        if not matched_item:
+            return Response(
+                {"detail": f"No bill item closely matches '{data['query']}'."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
 
-        except BillItem.DoesNotExist:
-            return Response({"detail": "Item not found."}, status=status.HTTP_404_NOT_FOUND)
+        claim_response = _claim_item_for_user(item_id=matched_item.id, user=user, expected_version=None)
+        if claim_response.status_code not in {status.HTTP_200_OK, status.HTTP_201_CREATED}:
+            return claim_response
 
-        item.refresh_from_db()
-        _broadcast_item(item.session.invite_code, item)
-
-        return Response(ItemClaimSerializer(claim).data, status=status.HTTP_201_CREATED)
+        payload = dict(claim_response.data)
+        payload["matched_item_id"] = str(matched_item.id)
+        payload["matched_item_name"] = matched_item.name
+        payload["match_score"] = round(score, 3)
+        return Response(payload, status=claim_response.status_code)
 
 
 class ReleaseItemView(APIView):
