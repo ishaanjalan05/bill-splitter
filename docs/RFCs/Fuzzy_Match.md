@@ -62,3 +62,6 @@ Uses existing websocket/UI update paths (`ITEM_UPDATED` / `ITEM_CREATED`) so fro
 Threshold and price delta require practical tuning from real usage.
 
 Scope is intentionally limited to manual add flow; OCR import deduping is out of scope for this change.
+
+## Comments
+LGTM
