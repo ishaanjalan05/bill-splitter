@@ -225,7 +225,7 @@ export default function SessionPage() {
     let reconnectTimer = null;
 
     function connect() {
-      const ws = new WebSocket(`${WS_BASE}/ws/bill/${inviteCode}/`);
+      const ws = new WebSocket(`${WS_BASE}/ws/bill/${inviteCode}/?username=${encodeURIComponent(username)}`);
       wsRef.current = ws;
       setWsStatus('connecting');
 
