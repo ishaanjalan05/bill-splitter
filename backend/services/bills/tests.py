@@ -10,6 +10,31 @@ from django.test import TestCase
 
 from services.bills.models import BillItem, ReceiptJob, Session, SessionMember, User
 
+EXPECTED_JOB_PAYLOAD_KEYS = {
+    "id",
+    "sessionId",
+    "status",
+    "sourceFileName",
+    "errorMessage",
+    "progressCurrent",
+    "progressTotal",
+    "createdAt",
+    "startedAt",
+    "finishedAt",
+}
+
+
+def _group_send_payloads(fake_layer: Mock) -> list[dict]:
+    return [call.args[1] for call in fake_layer.group_send.call_args_list]
+
+
+def _receipt_job_events(fake_layer: Mock) -> list[dict]:
+    return [payload for payload in _group_send_payloads(fake_layer) if payload["type"] == "receipt_job_event"]
+
+
+def _item_created_events(fake_layer: Mock) -> list[dict]:
+    return [payload for payload in _group_send_payloads(fake_layer) if payload["type"] == "item_created"]
+
 
 class GraphQLSessionQueryTests(TestCase):
     def test_get_session_returns_nested_payload(self):
@@ -150,7 +175,12 @@ class ReceiptUploadTests(TestCase):
         self.assertEqual(call_payload["type"], "receipt_job_event")
         self.assertEqual(call_payload["event_type"], "JOB_QUEUED")
         self.assertEqual(call_payload["job"]["status"], ReceiptJob.Status.QUEUED)
+        self.assertEqual(call_payload["job"]["progressCurrent"], 0)
         self.assertEqual(call_payload["job"]["progressTotal"], 4)
+        self.assertSetEqual(set(call_payload["job"].keys()), EXPECTED_JOB_PAYLOAD_KEYS)
+        self.assertIsNotNone(call_payload["job"]["createdAt"])
+        self.assertIsNone(call_payload["job"]["startedAt"])
+        self.assertIsNone(call_payload["job"]["finishedAt"])
 
 
 class ReceiptWorkerStatusTests(TestCase):
@@ -191,8 +221,26 @@ class ReceiptWorkerStatusTests(TestCase):
             self.assertEqual(session.status, Session.Status.ACTIVE)
             self.assertEqual(BillItem.objects.filter(session=session).count(), 2)
 
-            event_types = [args[1]["event_type"] for args, _kwargs in fake_layer.group_send.call_args_list]
-            self.assertEqual(event_types, ["JOB_PROGRESS", "JOB_PROGRESS", "JOB_PROGRESS", "JOB_COMPLETED"])
+            receipt_events = _receipt_job_events(fake_layer)
+            item_created_events = _item_created_events(fake_layer)
+
+            self.assertEqual(
+                [event["event_type"] for event in receipt_events],
+                ["JOB_PROGRESS", "JOB_PROGRESS", "JOB_PROGRESS", "JOB_COMPLETED"],
+            )
+            self.assertEqual([event["job"]["progressCurrent"] for event in receipt_events], [1, 2, 3, 4])
+            self.assertTrue(all(set(event["job"].keys()) == EXPECTED_JOB_PAYLOAD_KEYS for event in receipt_events))
+
+            self.assertEqual(len(item_created_events), 2)
+            item_names = sorted(event["item"]["name"] for event in item_created_events)
+            self.assertEqual(item_names, ["Burger", "Fries"])
+            for event in item_created_events:
+                self.assertIn("id", event["item"])
+                self.assertIn("session", event["item"])
+                self.assertIn("price", event["item"])
+                self.assertIn("quantity", event["item"])
+                self.assertIn("version", event["item"])
+                self.assertIn("claims", event["item"])
 
     def test_worker_marks_job_failed_and_broadcasts_failed_event(self):
         leader = User.objects.create(username="worker_fail", display_name="Worker Fail")
@@ -226,5 +274,16 @@ class ReceiptWorkerStatusTests(TestCase):
             self.assertIn("does not exist", job.error_message)
             self.assertEqual(session.status, Session.Status.ACTIVE)
 
-            event_types = [args[1]["event_type"] for args, _kwargs in fake_layer.group_send.call_args_list]
-            self.assertEqual(event_types[-1], "JOB_FAILED")
+            receipt_events = _receipt_job_events(fake_layer)
+            item_created_events = _item_created_events(fake_layer)
+
+            self.assertEqual(
+                [event["event_type"] for event in receipt_events],
+                ["JOB_PROGRESS", "JOB_PROGRESS", "JOB_FAILED"],
+            )
+            self.assertEqual(item_created_events, [])
+
+            failed_job = receipt_events[-1]["job"]
+            self.assertSetEqual(set(failed_job.keys()), EXPECTED_JOB_PAYLOAD_KEYS)
+            self.assertEqual(failed_job["status"], ReceiptJob.Status.FAILED)
+            self.assertTrue(failed_job["errorMessage"])
