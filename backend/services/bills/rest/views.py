@@ -95,6 +95,7 @@ def _receipt_job_payload(job: ReceiptJob) -> dict:
         "errorMessage": job.error_message,
         "progressCurrent": job.progress_current,
         "progressTotal": job.progress_total,
+        "createdAt": job.created_at.isoformat() if job.created_at else None,
         "startedAt": job.started_at.isoformat() if job.started_at else None,
         "finishedAt": job.finished_at.isoformat() if job.finished_at else None,
     }

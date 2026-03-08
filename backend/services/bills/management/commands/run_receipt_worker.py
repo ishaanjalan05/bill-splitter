@@ -1,6 +1,7 @@
 import time
 from decimal import Decimal
 from pathlib import Path
+import json
 
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
@@ -13,8 +14,16 @@ from django.conf import settings
 from services.bills.models import BillItem, ReceiptJob, Session
 from services.bills.ocr import extract_text, parse_receipt_text
 from services.bills.queue import dequeue_receipt_job
+from services.bills.rest.serializers import BillItemSerializer
 
 RECEIPT_PROGRESS_TOTAL = 4
+
+
+def _sanitize_text(value: object, *, max_length: int | None = None) -> str:
+    text = str(value).replace("\x00", "")
+    if max_length is not None:
+        return text[:max_length]
+    return text
 
 
 def _default_items() -> list[dict]:
@@ -41,9 +50,15 @@ def _job_payload(job: ReceiptJob) -> dict:
         "errorMessage": job.error_message,
         "progressCurrent": job.progress_current,
         "progressTotal": job.progress_total,
+        "createdAt": job.created_at.isoformat() if job.created_at else None,
         "startedAt": job.started_at.isoformat() if job.started_at else None,
         "finishedAt": job.finished_at.isoformat() if job.finished_at else None,
     }
+
+
+def _item_payload(item: BillItem) -> dict:
+    payload = BillItemSerializer(item).data
+    return json.loads(json.dumps(payload, default=str))
 
 
 def _broadcast_job_event(job: ReceiptJob, event_type: str) -> None:
@@ -58,6 +73,21 @@ def _broadcast_job_event(job: ReceiptJob, event_type: str) -> None:
             "type": "receipt_job_event",
             "event_type": event_type,
             "job": _job_payload(job),
+        },
+    )
+
+
+def _broadcast_item_created(job: ReceiptJob, item: BillItem) -> None:
+    channel_layer = get_channel_layer()
+    if channel_layer is None:
+        return
+
+    group_name = f"bill_{job.session.invite_code.upper()}"
+    async_to_sync(channel_layer.group_send)(
+        group_name,
+        {
+            "type": "item_created",
+            "item": _item_payload(item),
         },
     )
 
@@ -122,18 +152,29 @@ class Command(BaseCommand):
                         continue
 
                     items = _parse_receipt(job)
+                    created_items: list[BillItem] = []
                     for item_data in items:
-                        BillItem.objects.create(
-                            session=job.session,
-                            name=item_data["name"],
-                            price=item_data["price"],
-                            quantity=item_data["quantity"],
+                        clean_name = _sanitize_text(item_data["name"], max_length=255).strip()
+                        if not clean_name:
+                            continue
+                        created_items.append(
+                            BillItem.objects.create(
+                                session=job.session,
+                                name=clean_name,
+                                price=item_data["price"],
+                                quantity=item_data["quantity"],
+                            )
                         )
 
                     job.progress_current = 3
                     job.progress_total = RECEIPT_PROGRESS_TOTAL
                     job.save(update_fields=["progress_current", "progress_total"])
-                    _broadcast_job_event(job, "JOB_PROGRESS")
+
+                for created_item in created_items:
+                    _broadcast_item_created(job, created_item)
+
+                job.refresh_from_db(fields=["progress_current", "progress_total", "status", "error_message"])
+                _broadcast_job_event(job, "JOB_PROGRESS")
 
                 time.sleep(1)
 
@@ -158,7 +199,7 @@ class Command(BaseCommand):
             except Exception as exc:
                 job.status = ReceiptJob.Status.FAILED
                 job.finished_at = timezone.now()
-                job.error_message = str(exc)[:1000]
+                job.error_message = _sanitize_text(exc, max_length=1000)
                 if job.progress_total == 0:
                     job.progress_total = RECEIPT_PROGRESS_TOTAL
                 job.save(update_fields=["status", "finished_at", "error_message", "progress_total"])
