@@ -119,7 +119,11 @@ def _is_reasonable_price_match(price_a: Decimal, price_b: Decimal, max_delta: De
     return abs(price_a - price_b) <= max_delta
 
 
-def _claim_item_for_user(item_id, user, expected_version: int | None):
+def _claim_item_for_user(item_id, user, expected_version: int | None, claim_quantity=None):
+    from decimal import Decimal
+    if claim_quantity is None:
+        claim_quantity = Decimal("1")
+    claim_quantity = Decimal(str(claim_quantity))
     try:
         with transaction.atomic():
             item = BillItem.objects.select_for_update().get(id=item_id)
@@ -132,25 +136,39 @@ def _claim_item_for_user(item_id, user, expected_version: int | None):
                     },
                     status=status.HTTP_409_CONFLICT,
                 )
-            current_claim_count = ItemClaim.objects.filter(item=item).count()
-            already_claimed_by_me = ItemClaim.objects.filter(item=item, member=member).exists()
+            existing_my_claim = ItemClaim.objects.filter(item=item, member=member).first()
+            others_claimed = ItemClaim.objects.filter(item=item).exclude(member=member).aggregate(
+                total=models.Sum("quantity")
+            )["total"] or Decimal("0")
 
-            if not already_claimed_by_me and current_claim_count >= item.quantity:
+            item_total = Decimal(str(item.quantity))
+            available = (item_total - others_claimed).quantize(Decimal("0.01"))
+            if claim_quantity > available:
                 return Response(
                     {
-                        "detail": f"This item has already been fully claimed ({item.quantity}/{item.quantity}).",
+                        "detail": (
+                            f"Cannot claim {claim_quantity}: only {available} remaining "
+                            f"(out of {item_total})."
+                        ),
                         "item": BillItemSerializer(item).data,
                     },
                     status=status.HTTP_409_CONFLICT,
                 )
-            claim, created = ItemClaim.objects.get_or_create(
-                item=item,
-                member=member,
-                defaults={"status": ItemClaim.Status.ACCEPTED},
-            )
 
-            if not created:
-                return Response(ItemClaimSerializer(claim).data, status=status.HTTP_200_OK)
+            if existing_my_claim:
+                existing_my_claim.quantity = claim_quantity
+                existing_my_claim.save(update_fields=["quantity", "updated_at"])
+                claim = existing_my_claim
+                created = False
+            else:
+                claim = ItemClaim.objects.create(
+                    item=item,
+                    member=member,
+                    quantity=claim_quantity,
+                    status=ItemClaim.Status.ACCEPTED,
+                )
+                created = True
+
             if item.locked_by is None:
                 item.locked_by = member
                 item.locked_at = timezone.now()
@@ -162,7 +180,7 @@ def _claim_item_for_user(item_id, user, expected_version: int | None):
     item.refresh_from_db()
     _broadcast_item(item.session.invite_code, item)
 
-    return Response(ItemClaimSerializer(claim).data, status=status.HTTP_201_CREATED)
+    return Response(ItemClaimSerializer(claim).data, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
 
 
 class SessionCreateView(APIView):
@@ -317,21 +335,24 @@ class BillItemDetailView(APIView):
             serializer.is_valid(raise_exception=True)
             new_quantity = serializer.validated_data.get("quantity")
             if new_quantity is not None:
-                current_claims = ItemClaim.objects.filter(item=item).count()
-                if new_quantity < current_claims:
+                from decimal import Decimal
+                claimed_total = ItemClaim.objects.filter(item=item).aggregate(
+                    total=models.Sum("quantity")
+                )["total"] or Decimal("0")
+                if Decimal(str(new_quantity)) < claimed_total:
                     return Response(
                         {
                             "detail": f"Cannot reduce quantity to {new_quantity}: "
-                                      f"{current_claims} member(s) have already claimed this item."
+                                      f"members have already claimed a total of {claimed_total}."
                         },
                         status=status.HTTP_409_CONFLICT,
                     )
 
             serializer.save()
-            BillItem.objects.filter(id=item.id).update(version=models.F("version") + 1)  # 【修改】原子更新版本号
-            item.refresh_from_db()                                          # 【新增】
+            BillItem.objects.filter(id=item.id).update(version=models.F("version") + 1)
+            item.refresh_from_db()
 
-        _broadcast_item(item.session.invite_code, item)                     # 【新增】广播变更
+        _broadcast_item(item.session.invite_code, item)
         return Response(BillItemSerializer(item).data, status=status.HTTP_200_OK)
 
     def delete(self, request, item_id):
@@ -350,7 +371,7 @@ class ClaimItemView(APIView):
         data = serializer.validated_data
 
         user = get_object_or_404(User, username=data["username"])
-        return _claim_item_for_user(item_id=item_id, user=user, expected_version=data["version"])
+        return _claim_item_for_user(item_id=item_id, user=user, expected_version=data["version"], claim_quantity=data["quantity"])
 
 
 class SessionClaimByQueryView(APIView):
