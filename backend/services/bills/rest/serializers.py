@@ -101,12 +101,13 @@ class ItemClaimSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ItemClaim
-        fields = ["id", "item", "member", "member_display", "member_username", "status", "created_at", "updated_at"]
+        fields = ["id", "item", "member", "member_display", "member_username", "quantity", "status", "created_at", "updated_at"]
 
 
 class ClaimItemRequestSerializer(serializers.Serializer):
     username = serializers.CharField(max_length=150)
     version = serializers.IntegerField(min_value=1)
+    quantity = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=0.01, default=1)
 
 
 class ClaimByQueryRequestSerializer(serializers.Serializer):

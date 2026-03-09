@@ -47,6 +47,7 @@ const GET_SESSION_QUERY = `
         claims {
           id
           status
+          quantity
           memberUsername
           memberDisplayName
         }
@@ -82,6 +83,7 @@ function normalizeWsClaim(claim) {
     status: claim.status,
     memberUsername,
     memberDisplayName,
+    quantity: claim.quantity ?? 1,
   };
 }
 
@@ -144,6 +146,7 @@ export default function SessionPage() {
   const [error, setError] = useState('');
 
   const [claimingItemId, setClaimingItemId] = useState(null);
+  const [claimQuantities, setClaimQuantities] = useState({});
   const [claimQuery, setClaimQuery] = useState('');
   const [claimingByQuery, setClaimingByQuery] = useState(false);
   const [wsStatus, setWsStatus] = useState('disconnected');
@@ -322,14 +325,21 @@ export default function SessionPage() {
   }, [inviteCode, fetchSession]);
 
   const claimItem = async (item) => {
+    const rawInput = claimQuantities[item.id];
+    const claims = item.claims || [];
+    const claimedTotal = claims.reduce((s, c) => s + parseFloat(c.quantity ?? 1), 0);
+    const remaining = parseFloat(Math.max(0, item.quantity - claimedTotal).toFixed(2));
+    const defaultQty = remaining <= 1 ? remaining : 1;
+    const qty = (rawInput === '' || rawInput === undefined) ? defaultQty : parseFloat(rawInput);
     setClaimingItemId(item.id);
     setError('');
     try {
       await requestJson(`${API_BASE}/api/items/${item.id}/claim/`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, version: item.version }),
+        body: JSON.stringify({ username, version: item.version, quantity: qty }),
       });
+      setClaimQuantities((prev) => { const next = { ...prev }; delete next[item.id]; return next; });
       await fetchSession();
     } catch (claimError) {
       setError(claimError.message);
@@ -541,10 +551,11 @@ export default function SessionPage() {
     }, 0);
 
     const mySubtotal = items.reduce((sum, item) => {
-      const isMine = (item.claims || []).some((c) => c.memberUsername === username);
-      if (!isMine) return sum;
-      const claimCount = Math.max(item.claims.length, 1);
-      return sum + parseFloat(item.price);
+      const myClaim = (item.claims || []).find((c) => c.memberUsername === username);
+      if (!myClaim) return sum;
+      const myQty = parseFloat(myClaim.quantity ?? 1);
+      const unitPrice = parseFloat(item.price);
+      return sum + unitPrice * myQty;
     }, 0);
 
     const proportion = grandSubtotal > 0 ? mySubtotal / grandSubtotal : 0;
@@ -763,11 +774,14 @@ export default function SessionPage() {
                 const isEditing = editingItemId === item.id;
                 const isClaiming = claimingItemId === item.id;
                 const claims = item.claims || [];
-                const claimCount = claims.length;
+                const claimedTotal = parseFloat(
+                  claims.reduce((s, c) => s + parseFloat(c.quantity ?? 1), 0).toFixed(2)
+                );
                 const isMine = claims.some((c) => c.memberUsername === username);
-                const isFull = claimCount >= item.quantity;
+                const isFull = claimedTotal >= item.quantity;
                 const canClaim = !isMine && !isFull;
                 const isTaken = isFull && !isMine;
+                const remaining = parseFloat(Math.max(0, item.quantity - claimedTotal).toFixed(2));
 
                 return (
                   <tr key={item.id}>
@@ -806,7 +820,7 @@ export default function SessionPage() {
                           onChange={(event) => setEditQuantity(event.target.value)}
                         />
                       ) : (
-                        `${claimCount}/${item.quantity}`
+                          `${Number.isInteger(claimedTotal) ? claimedTotal : claimedTotal.toFixed(2)}/${item.quantity}`
                       )}
                     </td>
                     <td className="border px-2 py-1">
@@ -823,6 +837,7 @@ export default function SessionPage() {
                                 }`}
                             >
                               {c.memberUsername === username ? 'You' : c.memberDisplayName}
+                              {` ×${parseFloat(c.quantity ?? 1)}`}
                             </span>
                           ))}
                         </div>
@@ -853,14 +868,28 @@ export default function SessionPage() {
                         </button>
                       )}
                       {canClaim && (
-                        <button
-                          type="button"
-                          className="rounded border px-2 py-1 bg-blue-50 hover:bg-blue-100 disabled:opacity-50"
-                          onClick={() => claimItem(item)}
-                          disabled={isClaiming}
-                        >
-                          {isClaiming ? '...' : 'Claim'}
-                        </button>
+                        <span className="inline-flex items-center gap-1">
+                          <input
+                            type="number"
+                            className="w-16 rounded border px-1 py-1 text-xs"
+                            min="0.01"
+                            max={remaining}
+                            step="0.01"
+                            placeholder={remaining <= 1 ? String(remaining) : '1'}
+                            value={claimQuantities[item.id] ?? ''}
+                            onChange={(e) =>
+                              setClaimQuantities((prev) => ({ ...prev, [item.id]: e.target.value }))
+                            }
+                          />
+                          <button
+                            type="button"
+                            className="rounded border px-2 py-1 bg-blue-50 hover:bg-blue-100 disabled:opacity-50"
+                            onClick={() => claimItem(item)}
+                            disabled={isClaiming}
+                          >
+                            {isClaiming ? '...' : 'Claim'}
+                          </button>
+                        </span>
                       )}
                       {isMine && (
                         <button

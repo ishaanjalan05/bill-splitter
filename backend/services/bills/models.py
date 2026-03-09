@@ -85,6 +85,7 @@ class ItemClaim(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     item = models.ForeignKey(BillItem, on_delete=models.CASCADE, related_name="claims")
     member = models.ForeignKey(SessionMember, on_delete=models.CASCADE, related_name="claims")
+    quantity = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("1.00"))
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

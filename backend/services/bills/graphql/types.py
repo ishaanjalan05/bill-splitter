@@ -22,7 +22,7 @@ class ItemClaimType(DjangoObjectType):
 
     class Meta:
         model = ItemClaim
-        fields = ("id", "status", "created_at")
+        fields = ("id", "status", "quantity", "created_at")
 
     def resolve_member_username(self, info):
         return self.member.user.username
