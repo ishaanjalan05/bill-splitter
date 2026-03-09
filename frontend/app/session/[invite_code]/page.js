@@ -13,6 +13,8 @@ const GET_SESSION_QUERY = `
       name
       inviteCode
       status
+      taxRate
+      tipPercent
       leader {
         username
         displayName
@@ -153,7 +155,10 @@ export default function SessionPage() {
   const [receiptFile, setReceiptFile] = useState(null);
   const [uploadingReceipt, setUploadingReceipt] = useState(false);
   const [dismissedJobId, setDismissedJobId] = useState(null);
-
+  const [taxInput, setTaxInput] = useState('');
+  const [tipInput, setTipInput] = useState('');
+  const [savingTaxTip, setSavingTaxTip] = useState(false);
+  
   const [editingItemId, setEditingItemId] = useState(null);
   const [editName, setEditName] = useState('');
   const [editPrice, setEditPrice] = useState('');
@@ -375,6 +380,28 @@ export default function SessionPage() {
     }
   };
 
+  const saveTaxTip = async (event) => {
+    event.preventDefault();
+    if (!session?.id) return;
+    setSavingTaxTip(true);
+    setError('');
+    try {
+      await requestJson(`${API_BASE}/api/sessions/${session.id}/`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tax_rate: taxInput === '' ? undefined : parseFloat(taxInput),
+          tip_percent: tipInput === '' ? undefined : parseFloat(tipInput),
+        }),
+      });
+      await fetchSession({ silent: true });
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setSavingTaxTip(false);
+    }
+  };
+
   const addItem = async (event) => {
     event.preventDefault();
     if (!session?.id) {
@@ -506,20 +533,26 @@ export default function SessionPage() {
   const myShare = (() => {
     if (!session) return null;
     const items = session.items || [];
-    const taxRate = parseFloat(session.taxRate || session.tax_rate || 0);
-    const tipPercent = parseFloat(session.tipPercent || session.tip_percent || 0);
+    const taxDollar = parseFloat(session.taxRate || session.tax_rate || 0);
+    const tipDollar = parseFloat(session.tipPercent || session.tip_percent || 0);
+
+    const grandSubtotal = items.reduce((sum, item) => {
+      return sum + parseFloat(item.price) * item.quantity;
+    }, 0);
 
     const mySubtotal = items.reduce((sum, item) => {
       const isMine = (item.claims || []).some((c) => c.memberUsername === username);
       if (!isMine) return sum;
-      const claimCount = item.claims.length || 1;
-      return sum + parseFloat(item.price) / claimCount;
+      const claimCount = Math.max(item.claims.length, 1);
+      return sum + parseFloat(item.price);
     }, 0);
 
-    const tax = mySubtotal * (taxRate / 100);
-    const tip = mySubtotal * (tipPercent / 100);
-    return { subtotal: mySubtotal, tax, tip, total: mySubtotal + tax + tip };
+    const proportion = grandSubtotal > 0 ? mySubtotal / grandSubtotal : 0;
+    const tax = taxDollar * proportion;
+    const tip = tipDollar * proportion;
+    return { subtotal: mySubtotal, tax, tip, total: mySubtotal + tax + tip, taxDollar, tipDollar, proportion };
   })();
+
 
 
   return (
@@ -548,7 +581,6 @@ export default function SessionPage() {
           {!loading && (session?.members || []).length === 0 ? <li>No members yet.</li> : null}
         </ul>
       </section>
-
       {myShare && (
         <section className="mt-2 grid gap-2 md:grid-cols-4">
           <h2 className="text-lg font-semibold">Your Share</h2>
@@ -558,11 +590,11 @@ export default function SessionPage() {
               <span>${myShare.subtotal.toFixed(2)}</span>
             </div>
             <div className="flex justify-between text-gray-500">
-              <span>Tax ({parseFloat(session?.taxRate || session?.tax_rate || 0).toFixed(1)}%)</span>
+              <span>Tax ({parseFloat(session?.taxRate || session?.tax_rate || 0).toFixed(1)}$)</span>
               <span>${myShare.tax.toFixed(2)}</span>
             </div>
             <div className="flex justify-between text-gray-500">
-              <span>Tip ({parseFloat(session?.tipPercent || session?.tip_percent || 0).toFixed(1)}%)</span>
+              <span>Tip ({parseFloat(session?.tipPercent || session?.tip_percent || 0).toFixed(1)}$)</span>
               <span>${myShare.tip.toFixed(2)}</span>
             </div>
             <div className="flex justify-between font-semibold border-t pt-1 mt-1">
@@ -606,7 +638,36 @@ export default function SessionPage() {
           </button>
         </form>
       </section>
-
+      {session?.leader?.username === username && (
+        <section className="mt-6">
+          <h2 className="text-lg font-semibold">Tax & Tip</h2>
+          <form className="mt-2 flex flex-wrap gap-2 items-end" onSubmit={saveTaxTip}>
+            <div>
+              <label className="block text-xs text-gray-500">Tax ($)</label>
+              <input
+                className="rounded border px-2 py-1 w-24"
+                type="number" step="0.1" min="0"
+                placeholder={session.taxRate ?? '0'}
+                value={taxInput}
+                onChange={(e) => setTaxInput(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-gray-500">Tip ($)</label>
+              <input
+                className="rounded border px-2 py-1 w-24"
+                type="number" step="0.1" min="0"
+                placeholder={session.tipPercent ?? '0'}
+                value={tipInput}
+                onChange={(e) => setTipInput(e.target.value)}
+              />
+            </div>
+            <button type="submit" className="rounded border px-3 py-1" disabled={savingTaxTip}>
+              {savingTaxTip ? 'Saving...' : 'Save'}
+            </button>
+          </form>
+        </section>
+      )}
       <section className="mt-6">
         <h2 className="text-lg font-semibold">Import Receipt</h2>
         <form className="mt-2 flex flex-col gap-2 md:flex-row md:items-center" onSubmit={uploadReceipt}>

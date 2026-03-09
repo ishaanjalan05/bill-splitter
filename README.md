@@ -26,7 +26,7 @@ npm install
 Create a `.env` file inside `backend/`:
 
 ```env
-DATABASE_URL="postgresql://postgres:LyPHYe0pnMg6pM7k@db.rzdnxgsqhczxlmsripuq.supabase.co:5432/postgres"
+DATABASE_URL="postgresql://postgres:<password>@db.rzdnxgsqhczxlmsripuq.supabase.co:5432/postgres"
 REDIS_HOST=localhost
 REDIS_PORT=6379
 OCR_PROVIDER=tesseract_js
