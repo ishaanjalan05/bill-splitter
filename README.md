@@ -5,16 +5,13 @@
 
 ## Running the Full Stack
 
-### 1. Start Redis
+### 1. Start PostgreSQL and Redis
 ```bash
-brew install redis
+brew install postgresql redis
+brew services start postgresql
 brew services start redis
+createdb billsplit
 ```
-Stop Redis:
-```bash
-brew services stop redis
-```
-**Database**: This project uses a hosted Supabase PostgreSQL instance — no local Postgres setup needed.
 
 ### 2. Start the Backend
 
@@ -26,7 +23,7 @@ npm install
 Create a `.env` file inside `backend/`:
 
 ```env
-DATABASE_URL="postgresql://postgres:<password>@db.rzdnxgsqhczxlmsripuq.supabase.co:5432/postgres"
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/billsplit
 REDIS_HOST=localhost
 REDIS_PORT=6379
 OCR_PROVIDER=tesseract_js
