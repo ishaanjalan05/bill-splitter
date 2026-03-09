@@ -237,6 +237,21 @@ class SessionJoinView(APIView):
         return Response(SessionMemberSerializer(member).data, status=status.HTTP_201_CREATED)
 
 
+class SessionUpdateView(APIView):
+    def patch(self, request, session_id):
+        session = get_object_or_404(Session, id=session_id)
+        fields = []
+        if 'tax_rate' in request.data:
+            session.tax_rate = request.data['tax_rate']
+            fields.append('tax_rate')
+        if 'tip_percent' in request.data:
+            session.tip_percent = request.data['tip_percent']
+            fields.append('tip_percent')
+        if fields:
+            session.save(update_fields=fields)
+        return Response(SessionSerializer(session).data)
+
+
 class SessionItemsCreateView(APIView):
     def post(self, request, session_id):
         session = get_object_or_404(Session, id=session_id)

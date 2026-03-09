@@ -5,28 +5,33 @@
 
 ## Running the Full Stack
 
-### 1. Start PostgreSQL and Redis
+### 1. Start Redis
 ```bash
-brew install postgresql redis
-brew services start postgresql
+brew install redis
 brew services start redis
-createdb billsplit
 ```
+Stop Redis:
+```bash
+brew services stop redis
+```
+**Database**: This project uses a hosted Supabase PostgreSQL instance — no local Postgres setup needed.
 
 ### 2. Start the Backend
 
 ```bash
 cd backend
 pip install -r requirements.txt
+npm install
 ```
 Create a `.env` file inside `backend/`:
+
 ```env
-DJANGO_SECRET_KEY=dev-only-secret-key
-DJANGO_DEBUG=true
-DATABASE_URL=postgresql://postgres:postgres@localhost:5432/billsplit
+DATABASE_URL="postgresql://postgres:<password>@db.rzdnxgsqhczxlmsripuq.supabase.co:5432/postgres"
 REDIS_HOST=localhost
 REDIS_PORT=6379
+OCR_PROVIDER=tesseract_js
 ```
+
 Run migrations and start the server:
 ```bash
 python manage.py migrate
@@ -37,7 +42,16 @@ The backend will be available at:
 - REST API: http://localhost:8000/api/
 - GraphQL endpoint: http://localhost:8000/graphql/
 
-### 3. Start the Frontend
+### 4. Start the Receipt Worker
+
+In a **separate terminal**, start the background worker that processes uploaded receipt images:
+
+```bash
+cd backend
+python manage.py run_receipt_worker
+```
+
+### 4. Start the Frontend
 
 ```bash
 cd frontend
